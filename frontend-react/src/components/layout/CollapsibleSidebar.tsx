@@ -34,7 +34,7 @@ export const STUDIOS: StudioNavItem[] = [
   { id: 'life_stage_dynamics', label: '20. Life-Stage Dynamics (Dickinson)', icon: GitFork, category: 'dynamics' },
   { id: 'transitions', label: '12. Stage Transitions (Markov)', icon: TrendingDown, category: 'dynamics' },
 
-  { id: 'econometrics', label: '8. Panel Econometrics (XTREG)', icon: SlidersHorizontal, category: 'econometrics' },
+  { id: 'econometrics', label: '8. Econometrics Lab (XTREG / Panel)', icon: SlidersHorizontal, category: 'econometrics' },
   { id: 'advanced_econ', label: '13. Advanced Econometrics (2SLS/GMM)', icon: SlidersHorizontal, category: 'econometrics' },
   { id: 'workbench', label: '14. Econometrics Workbench', icon: SlidersHorizontal, category: 'econometrics' },
   { id: 'interaction_effects', label: '15. Interaction Effects & Moderation', icon: SlidersHorizontal, category: 'econometrics' },

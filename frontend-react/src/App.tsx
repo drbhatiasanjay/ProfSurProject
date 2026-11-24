@@ -11,6 +11,7 @@ import { LifeStageDynamics } from './components/studios/LifeStageDynamics';
 import { StageTransitions } from './components/studios/StageTransitions';
 import { PanelEconometricsStudio } from './components/studios/PanelEconometricsStudio';
 import { AdvancedEconometricsStudio } from './components/studios/AdvancedEconometricsStudio';
+import { EconometricsWorkbenchStudio } from './components/studios/EconometricsWorkbenchStudio';
 import { ScenarioStudio } from './components/studios/ScenarioStudio';
 import {
   TrendingUp,
@@ -252,6 +253,14 @@ export default function App() {
             />
           )}
 
+          {activeStudio === 'workbench' && (
+            <EconometricsWorkbenchStudio
+              activePanel={activePanel}
+              yearMin={yearMin}
+              yearMax={yearMax}
+            />
+          )}
+
           {activeStudio === 'scenarios' && (
             <ScenarioStudio
               activePanel={activePanel}
@@ -309,7 +318,10 @@ export default function App() {
             activeStudio !== 'benchmarks' &&
             activeStudio !== 'life_stage_dynamics' &&
             activeStudio !== 'transitions' &&
-            activeStudio !== 'econometrics' && (
+            activeStudio !== 'econometrics' &&
+            activeStudio !== 'advanced_econ' &&
+            activeStudio !== 'workbench' &&
+            activeStudio !== 'scenarios' && (
             <div className="bg-[#0d1527] border border-white/10 rounded-2xl p-8 shadow-xl text-center">
               <BookOpen className="w-10 h-10 text-cyan-400 mx-auto mb-3" />
               <h3 className="text-xl font-bold text-white mb-1 capitalize">

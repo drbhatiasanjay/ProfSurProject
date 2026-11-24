@@ -400,6 +400,39 @@ def get_cmie_advanced_econometrics(
         raise HTTPException(status_code=500, detail=f"Advanced econometrics error: {str(e)}")
 
 
+@app.get("/api/cmie/workbench")
+def get_cmie_workbench(
+    panel: str = Query("bf2001_25_sept26", description="Active panel identifier"),
+    year_min: int = Query(2001, description="Minimum fiscal year"),
+    year_max: int = Query(2025, description="Maximum fiscal year"),
+    dep_var: str = Query("leverage", description="Dependent variable"),
+    indep_vars: Optional[str] = Query(None, description="Comma-separated independent variables"),
+    model_type: str = Query("OLS", description="Model type: OLS, FE, RE, Quantile"),
+    cov_type: str = Query("HC1", description="Covariance type: HC1, HC3, clustered_entity, two_way"),
+    quantile: float = Query(0.5, description="Quantile level for quantile regression"),
+):
+    """
+    Studio 14: Statistical Workbench regression builder with variable selections,
+    multicollinearity VIF checks, and esttab model comparison matrices.
+    """
+    from api.econometrics_service import get_workbench_data
+    try:
+        norm_panel = _normalize_panel(panel)
+        x_list = [x.strip() for x in indep_vars.split(",") if x.strip()] if indep_vars else None
+        return get_workbench_data(
+            panel=norm_panel,
+            year_min=year_min,
+            year_max=year_max,
+            dep_var=dep_var,
+            indep_vars=x_list,
+            model_type=model_type,
+            cov_type=cov_type,
+            quantile=quantile,
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Workbench calculation error: {str(e)}")
+
+
 import api.stage_dynamics_service as _stage_svc
 
 class ProfilerRequest(BaseModel):
