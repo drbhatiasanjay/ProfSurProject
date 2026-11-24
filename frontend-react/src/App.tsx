@@ -10,6 +10,7 @@ import { SectorPeerBenchmarks } from './components/studios/SectorPeerBenchmarks'
 import { LifeStageDynamics } from './components/studios/LifeStageDynamics';
 import { StageTransitions } from './components/studios/StageTransitions';
 import { PanelEconometricsStudio } from './components/studios/PanelEconometricsStudio';
+import { AdvancedEconometricsStudio } from './components/studios/AdvancedEconometricsStudio';
 import { ScenarioStudio } from './components/studios/ScenarioStudio';
 import {
   TrendingUp,
@@ -240,6 +241,14 @@ export default function App() {
               yearMin={yearMin}
               yearMax={yearMax}
               theme={theme}
+            />
+          )}
+
+          {activeStudio === 'advanced_econ' && (
+            <AdvancedEconometricsStudio
+              activePanel={activePanel}
+              yearMin={yearMin}
+              yearMax={yearMax}
             />
           )}
 

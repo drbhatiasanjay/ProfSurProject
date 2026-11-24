@@ -3,6 +3,7 @@ ProfSur Quantitative Pre-IPO Intelligence API Bridge
 FastAPI service exposing live NSE Primary Feed and Econometric Huber / Walk-Forward ML models.
 """
 
+from typing import Optional, Dict, Any, List
 from fastapi import FastAPI, Query, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 import hashlib
@@ -340,6 +341,64 @@ def get_cmie_econometrics_models(
             "stage_means": anova.get("stage_means", {})
         }
     }
+
+
+@app.get("/api/cmie/panel-econometrics")
+def get_cmie_panel_econometrics(
+    panel: str = Query("bf2001_25_sept26", description="Active panel identifier"),
+    year_min: int = Query(2001, description="Minimum fiscal year"),
+    year_max: int = Query(2025, description="Maximum fiscal year"),
+    model_choice: str = Query("Auto-Suggest", description="Model choice: Auto-Suggest, Pooled OLS, Fixed Effects, Random Effects, Robust (Huber M), ANOVA"),
+    selected_x: Optional[str] = Query(None, description="Comma-separated regressors"),
+):
+    """
+    Studio 8: Full panel econometric suite supporting Auto-Suggest, Pooled OLS, Fixed Effects,
+    Random Effects, Robust Huber M, ANOVA with Tukey HSD Pairwise comparison and Stage-Specific Regressions.
+    """
+    from api.econometrics_service import get_panel_econometrics
+    try:
+        norm_panel = _normalize_panel(panel)
+        x_list = [x.strip() for x in selected_x.split(",") if x.strip()] if selected_x else None
+        return get_panel_econometrics(
+            panel=norm_panel,
+            year_min=year_min,
+            year_max=year_max,
+            model_choice=model_choice,
+            selected_x=x_list,
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Panel econometrics error: {str(e)}")
+
+
+@app.get("/api/cmie/advanced-econometrics")
+def get_cmie_advanced_econometrics(
+    panel: str = Query("bf2001_25_sept26", description="Active panel identifier"),
+    year_min: int = Query(2001, description="Minimum fiscal year"),
+    year_max: int = Query(2025, description="Maximum fiscal year"),
+    active_tab: str = Query("gmm", description="Active tab: gmm, delta, compare, iv"),
+    stage_a: str = Query("Growth", description="Stage A for comparison"),
+    stage_b: str = Query("Maturity", description="Stage B for comparison"),
+    endog_var: str = Query("profitability", description="Endogenous regressor for IV/2SLS"),
+):
+    """
+    Studio 13: Advanced econometrics covering Dynamic System GMM (speed of adjustment),
+    Delta-Leverage models, Stage Comparisons, and IV/2SLS endogeneity corrections.
+    """
+    from api.econometrics_service import get_advanced_econometrics
+    try:
+        norm_panel = _normalize_panel(panel)
+        return get_advanced_econometrics(
+            panel=norm_panel,
+            year_min=year_min,
+            year_max=year_max,
+            active_tab=active_tab,
+            stage_a=stage_a,
+            stage_b=stage_b,
+            endog_var=endog_var,
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Advanced econometrics error: {str(e)}")
+
 
 import api.stage_dynamics_service as _stage_svc
 
