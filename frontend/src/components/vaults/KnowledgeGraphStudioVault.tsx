@@ -175,10 +175,19 @@ const nodeTypes = {
 
 interface KnowledgeGraphStudioVaultProps {
   offer: StatutoryOfferDetails;
+  selectedSymbol?: string;
 }
 
-export const KnowledgeGraphStudioVault: React.FC<KnowledgeGraphStudioVaultProps> = ({ offer }) => {
-  const symbol = offer.symbol || 'HCCH';
+export const KnowledgeGraphStudioVault: React.FC<KnowledgeGraphStudioVaultProps> = ({ offer, selectedSymbol }) => {
+  const requested = (selectedSymbol ?? offer.symbol)?.toUpperCase();
+  if (requested !== 'HCCH' && requested !== 'HCCB') {
+    return <p role="status">Knowledge Graph evidence is unavailable for this issuer. The indexed benchmark covers HCCH.</p>;
+  }
+  return <HCCHKnowledgeGraph />;
+};
+
+function HCCHKnowledgeGraph() {
+  const symbol = 'HCCH';
   
   // Multi-Mode Switcher: 'sections' (SEBI Sections Hierarchy & Verbatim Facts) | 'macro' (Global Macro Graph) | 'quant' (Expert Quant Studio) | 'temporal' (Bi-Temporal Filing Diff)
   const [personaMode, setPersonaMode] = useState<'sections' | 'macro' | 'quant' | 'temporal'>('sections');
@@ -204,7 +213,12 @@ export const KnowledgeGraphStudioVault: React.FC<KnowledgeGraphStudioVaultProps>
   const [isLoadingQuery, setIsLoadingQuery] = useState<boolean>(false);
 
   // SHACL Audit state
-  const [shaclReport, setShaclReport] = useState<KGSHACLAuditReport | null>(null);
+  const [shaclAudit, setShaclAudit] = useState<
+    { status: 'loading' | 'unavailable' } | { status: 'complete'; report: KGSHACLAuditReport }
+  >({ status: 'loading' });
+  const shaclReport = shaclAudit.status === 'complete' ? shaclAudit.report : null;
+  const [graphFailure, setGraphFailure] = useState<string | null>(null);
+  const [simulationFailure, setSimulationFailure] = useState<string | null>(null);
 
   // Valuation Simulator state
   const [pruningThreshold, setPruningThreshold] = useState<number>(0.65);
@@ -303,18 +317,25 @@ export const KnowledgeGraphStudioVault: React.FC<KnowledgeGraphStudioVaultProps>
         }
       }));
 
+      setGraphFailure(null);
       setNodes(rfNodes);
       setEdges(rfEdges);
     } catch (err) {
-      console.error('Error loading KG canvas:', err);
+      setNodes([]);
+      setEdges([]);
+      setGraphFailure(err instanceof Error ? err.message : 'Knowledge Graph canvas unavailable.');
     }
   }, [symbol, selectedNodeId, queryResult, handleSelectNode, setNodes, setEdges]);
 
   // Initial load
   useEffect(() => {
     loadGraphCanvas();
-    fetchPreIPOSHACLAudit(symbol).then(setShaclReport);
-    fetchPreIPOValuationSimulator(symbol, pruningThreshold, territoryDiscount, channelDiscount).then(setSimResult);
+    fetchPreIPOSHACLAudit(symbol)
+      .then(report => setShaclAudit({ status: 'complete', report }))
+      .catch(() => setShaclAudit({ status: 'unavailable' }));
+    fetchPreIPOValuationSimulator(symbol, pruningThreshold, territoryDiscount, channelDiscount)
+      .then(setSimResult)
+      .catch(() => setSimulationFailure('Knowledge Graph valuation is unavailable.'));
     // Execute default recipe (Tier 1)
     executeRecipe(1, 'Where does the IPO proceeds go?');
   }, [symbol]);
@@ -392,8 +413,14 @@ export const KnowledgeGraphStudioVault: React.FC<KnowledgeGraphStudioVaultProps>
     setPruningThreshold(newPrune);
     setTerritoryDiscount(newTerr);
     setChannelDiscount(newChan);
-    const updated = await fetchPreIPOValuationSimulator(symbol, newPrune, newTerr, newChan);
-    setSimResult(updated);
+    try {
+      const updated = await fetchPreIPOValuationSimulator(symbol, newPrune, newTerr, newChan);
+      setSimulationFailure(null);
+      setSimResult(updated);
+    } catch {
+      setSimResult(null);
+      setSimulationFailure('Knowledge Graph valuation is unavailable.');
+    }
   };
 
   // Selected node lookup
@@ -404,6 +431,8 @@ export const KnowledgeGraphStudioVault: React.FC<KnowledgeGraphStudioVaultProps>
 
   return (
     <div className="space-y-6 animate-fade-in text-slate-100 pb-12">
+      {graphFailure && <p role="alert">{graphFailure}</p>}
+      {simulationFailure && <p role="alert">{simulationFailure}</p>}
       {/* Top Header & Dual-Persona Switcher */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 p-5 rounded-2xl bg-slate-900/80 border border-slate-800 shadow-xl backdrop-blur-md">
         <div>
@@ -418,7 +447,7 @@ export const KnowledgeGraphStudioVault: React.FC<KnowledgeGraphStudioVaultProps>
                 </h1>
                 {shaclReport === null ? (
                   <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-500/10 text-slate-400 border border-slate-500/30 animate-pulse">
-                    SHACL VERIFYING...
+                    {shaclAudit.status === 'unavailable' ? 'SHACL AUDIT UNAVAILABLE' : 'SHACL VERIFYING...'}
                   </span>
                 ) : shaclReport.conforms ? (
                   <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">
@@ -1101,6 +1130,6 @@ export const KnowledgeGraphStudioVault: React.FC<KnowledgeGraphStudioVaultProps>
       />
     </div>
   );
-};
+}
 
 export default KnowledgeGraphStudioVault;

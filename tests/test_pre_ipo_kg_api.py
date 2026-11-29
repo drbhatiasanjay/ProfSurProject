@@ -107,3 +107,44 @@ def test_kg_valuation_simulator_endpoint():
     assert res["totalHaircutPct"] == 35.0
     assert res["warrantedMultiple"] == 29.25
     assert len(res["footballField"]) == 3
+
+
+def test_kg_benchmark_rejects_a_different_issuer():
+    from fastapi.testclient import TestClient
+    from api.server import app
+
+    client = TestClient(app)
+    for path in ("graph", "shacl-audit", "valuation-simulator"):
+        response = client.get(f"/api/pre-ipo/kg/{path}/SWIGGY")
+        assert response.status_code == 422
+        assert response.json()["detail"]["code"] == "KG_EVIDENCE_UNAVAILABLE"
+    response = client.post("/api/pre-ipo/kg/ingest", params={"symbol": "SWIGGY"})
+    assert response.status_code == 422
+    assert response.json()["detail"]["code"] == "KG_EVIDENCE_UNAVAILABLE"
+
+
+def test_kg_concurrent_cold_start_uses_one_graph(tmp_path, monkeypatch, isolated_in_memory_kg):
+    from concurrent.futures import ThreadPoolExecutor
+    from fastapi.testclient import TestClient
+    from api.server import app
+
+    monkeypatch.setattr(kg_engine_module, "DEFAULT_DB_PATH", tmp_path / "kg.duckdb")
+    kg_engine_module._GLOBAL_KG_ENGINE = None
+    client = TestClient(app)
+    paths = (
+        "/api/pre-ipo/kg/graph/HCCH",
+        "/api/pre-ipo/kg/graph/HCCH",
+        "/api/pre-ipo/kg/shacl-audit/HCCH",
+    )
+    try:
+        with ThreadPoolExecutor(max_workers=len(paths)) as worker:
+            canvas_a, canvas_b, audit = worker.map(client.get, paths)
+        assert canvas_a.status_code == canvas_b.status_code == audit.status_code == 200
+        assert len(canvas_a.json()["canvas"]["nodes"]) >= 2
+        assert canvas_a.json() == canvas_b.json()
+        assert audit.json()["conforms"] is True
+    finally:
+        engine = kg_engine_module._GLOBAL_KG_ENGINE
+        if engine is not None:
+            engine.conn.close()
+        kg_engine_module._GLOBAL_KG_ENGINE = isolated_in_memory_kg

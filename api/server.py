@@ -2134,14 +2134,39 @@ class FormulaCalcRequest(BaseModel):
     formulaId: str = Field(..., description="ID of the mathematical formula")
     attributes: Dict[str, Any] = Field(..., description="Key-value dictionary of 84 attributes")
 
+from threading import Lock
+
+_KG_BENCHMARK_LOCK = Lock()
+
+
+def _get_hcch_benchmark_graph():
+    with _KG_BENCHMARK_LOCK:
+        engine = get_kg_engine()
+        if len(engine.graph.nodes) == 0:
+            ingest_hcch_benchmark_graph(engine)
+        return engine
+
+
+def _require_hcch_graph_benchmark(symbol: str) -> None:
+    if symbol.upper() != "HCCH":
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "KG_EVIDENCE_UNAVAILABLE",
+                "message": "The indexed Knowledge Graph benchmark covers HCCH only.",
+            },
+        )
+
+
 @app.post("/api/pre-ipo/kg/ingest")
 def ingest_pre_ipo_knowledge_graph(symbol: str = "HCCH"):
     """
     Ingests and validates the 513-page benchmark prospectus into the in-process Property Graph.
     Enforces pre-commit Closed-World SHACL verification.
     """
-    engine = get_kg_engine()
-    result = ingest_hcch_benchmark_graph(engine)
+    _require_hcch_graph_benchmark(symbol)
+    with _KG_BENCHMARK_LOCK:
+        result = ingest_hcch_benchmark_graph(get_kg_engine())
     return result
 
 @app.get("/api/pre-ipo/kg/graph/{symbol}")
@@ -2149,9 +2174,8 @@ def get_pre_ipo_graph_canvas(symbol: str = "HCCH", max_depth: int = 2):
     """
     Returns the Property Graph formatted for @xyflow/react canvas rendering.
     """
-    engine = get_kg_engine()
-    if len(engine.graph.nodes) == 0:
-        ingest_hcch_benchmark_graph(engine)
+    _require_hcch_graph_benchmark(symbol)
+    engine = _get_hcch_benchmark_graph()
     
     root_id = "HCCH"
     if symbol.upper() in engine.graph.nodes:
@@ -2170,9 +2194,7 @@ def query_pre_ipo_knowledge_graph(request: KGQueryRequest):
     Executes a natural language or tiered query over the Pre-IPO Knowledge Graph.
     Returns 5-second plain-English verdict, PROV-O citation pills, and visual subgraph.
     """
-    engine = get_kg_engine()
-    if len(engine.graph.nodes) == 0:
-        ingest_hcch_benchmark_graph(engine)
+    engine = _get_hcch_benchmark_graph()
 
     threshold = 0.65 if request.pruningThreshold is None else request.pruningThreshold
 
@@ -2190,6 +2212,7 @@ def get_pre_ipo_shacl_audit(symbol: str = "HCCH"):
     """
     Returns the full Closed-World statutory SHACL validation report for the prospectus.
     """
+    _require_hcch_graph_benchmark(symbol)
     rdf_ttl = build_hcch_rdf_triples()
     report = validate_prospectus_graph(rdf_ttl)
     return {
@@ -2219,6 +2242,7 @@ def get_pre_ipo_valuation_simulation(
     """
     Live valuation simulator adjusting peer EV/EBITDA multiples based on forensic graph insights.
     """
+    _require_hcch_graph_benchmark(symbol)
     peer_multiple = 45.0  # VBL multiple
     total_haircut = territory_discount + channel_discount
     warranted = peer_multiple * (1.0 - total_haircut / 100.0)
@@ -2260,9 +2284,7 @@ def get_cypher_queries_catalog():
 @app.post("/api/pre-ipo/kg/cypher-exec")
 def run_cypher_bank_query(request: CypherExecRequest):
     """Executes a pre-compiled Cypher query and returns the verdict, table, citations, and subgraph."""
-    engine = get_kg_engine()
-    if len(engine.graph.nodes) == 0:
-        ingest_hcch_benchmark_graph(engine)
+    engine = _get_hcch_benchmark_graph()
     return execute_cypher_bank_query(request.queryId, engine, request.overrideParams)
 
 @app.get("/api/pre-ipo/kg/formula-lineage")

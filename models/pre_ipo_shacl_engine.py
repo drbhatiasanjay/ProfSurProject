@@ -8,13 +8,13 @@ Governed by:
 - docs/adr/ADR_002_CLOSED_WORLD_SHACL_VS_OPEN_WORLD_OWL.md
 """
 
-import logging
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Optional
 import rdflib
 
-logger = logging.getLogger(__name__)
+_VALIDATION_LOCK = threading.Lock()
 
 # Path constants
 ONTOLOGY_DIR = Path(__file__).parent / "ontology"
@@ -163,23 +163,14 @@ def validate_prospectus_graph(
     tbox_graph = get_tbox_graph()
     combined_data = data_graph + tbox_graph
 
-    # 4. Execute pyshacl validation
-    try:
+    # Rdflib's shared SPARQL parser is not thread-safe during concurrent validation.
+    with _VALIDATION_LOCK:
         conforms, results_graph, results_text = pyshacl.validate(
             data_graph=combined_data,
             shacl_graph=shapes_graph,
             inference="rdfs",
             abort_on_first=False,
-            advanced=True  # Enables SPARQL-based mathematical reconciliations
-        )
-    except Exception as exc:
-        logger.warning(f"Advanced SHACL-SPARQL validation encountered error ({exc}); retrying with core SHACL engine")
-        conforms, results_graph, results_text = pyshacl.validate(
-            data_graph=combined_data,
-            shacl_graph=shapes_graph,
-            inference="rdfs",
-            abort_on_first=False,
-            advanced=False
+            advanced=True,
         )
 
     # 5. Extract structured violations

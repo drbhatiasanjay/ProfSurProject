@@ -282,7 +282,7 @@ def sync_yash_to_candidate(yash_src: Path, cand_dst: Path) -> None:
                 </div>
                 <div className="flex-1 min-h-[780px] w-full flex flex-col">
                   <TerminalErrorBoundary fallbackTitle="FIBO Knowledge Graph Studio">
-                    <KnowledgeGraphStudioVault offer={offer} />
+                    <KnowledgeGraphStudioVault offer={offer} selectedSymbol={selectedSymbol} />
                   </TerminalErrorBoundary>
                 </div>
               </div>

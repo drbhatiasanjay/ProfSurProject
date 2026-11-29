@@ -388,9 +388,11 @@ class PreIPOPropertyGraphEngine:
 
 # Global engine instance
 _GLOBAL_KG_ENGINE: Optional[PreIPOPropertyGraphEngine] = None
+_GLOBAL_KG_ENGINE_LOCK = threading.Lock()
 
 def get_kg_engine(in_memory: bool = False) -> PreIPOPropertyGraphEngine:
     global _GLOBAL_KG_ENGINE
-    if _GLOBAL_KG_ENGINE is None or in_memory:
-        _GLOBAL_KG_ENGINE = PreIPOPropertyGraphEngine(in_memory=in_memory)
-    return _GLOBAL_KG_ENGINE
+    with _GLOBAL_KG_ENGINE_LOCK:
+        if _GLOBAL_KG_ENGINE is None or in_memory:
+            _GLOBAL_KG_ENGINE = PreIPOPropertyGraphEngine(in_memory=in_memory)
+        return _GLOBAL_KG_ENGINE

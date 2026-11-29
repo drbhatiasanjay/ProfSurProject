@@ -383,6 +383,39 @@ def verify(args) -> bool:
         # Check from the unified /pre-ipo/ origin after the preceding gateway return.
         terminal_page.goto(f"{args.url.rstrip('/')}/pre-ipo/", wait_until="domcontentloaded")
         check("09_summary_peer_explain_png", verify_summary_explain_export)
+
+        def verify_knowledge_graph_evidence():
+            terminal_page.reload(wait_until="domcontentloaded")
+            graph = terminal_page.get_by_test_id("nav-knowledge_graph")
+            swiggy = terminal_page.get_by_role("button", name="Swiggy", exact=True).first
+            hcch = terminal_page.get_by_role("button", name=re.compile("HCCB")).first
+            swiggy.click()
+            graph.click()
+            expect(terminal_page.get_by_text("Knowledge Graph evidence is unavailable for this issuer.", exact=False)).to_be_visible()
+            terminal_page.screenshot(path=str(output / "10_kg_unsupported_issuer.png"), animations="disabled")
+
+            hcch.click()
+            graph.click()
+            validated = terminal_page.get_by_text("SHACL VALIDATED", exact=True)
+            expect(validated).to_be_visible(timeout=30_000)
+            terminal_page.screenshot(path=str(output / "10_kg_hcch_validated.png"), animations="disabled")
+
+            audit_path = "**/api/pre-ipo/kg/shacl-audit/HCCH"
+            terminal_page.route(audit_path, lambda route: route.fulfill(status=503))
+            try:
+                swiggy.click()
+                graph.click()
+                expect(terminal_page.get_by_text("Knowledge Graph evidence is unavailable for this issuer.", exact=False)).to_be_visible()
+                hcch.click()
+                graph.click()
+                expect(terminal_page.get_by_text("SHACL AUDIT UNAVAILABLE", exact=True)).to_be_visible()
+                expect(validated).to_have_count(0)
+            finally:
+                terminal_page.unroute(audit_path)
+            return {"unsupported_issuer": "visible", "hcch_audit": "verified", "failed_audit": "visible unavailable"}
+
+        check("10_knowledge_graph_evidence", verify_knowledge_graph_evidence)
+
         browser.close()
 
     # Save summary report
