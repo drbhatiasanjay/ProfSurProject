@@ -142,7 +142,7 @@ export const ScenarioStudio: React.FC<ScenarioStudioProps> = ({
       setLoadingBaseline(true);
       setErrorBaseline(null);
       try {
-        const res = await fetch(`http://localhost:8000/api/cmie/scenarios/baseline?panel=${encodeURIComponent(activePanel)}`);
+        const res = await fetch(`/api/cmie/scenarios/baseline?panel=${encodeURIComponent(activePanel)}`);
         if (!res.ok) throw new Error(`HTTP ${res.status}: Failed to load scenario baseline`);
         const data: BaselineData = await res.json();
         if (mounted) {
@@ -193,7 +193,7 @@ export const ScenarioStudio: React.FC<ScenarioStudioProps> = ({
           company_code: selectedCompanyCode,
         };
 
-        const res = await fetch('http://localhost:8000/api/cmie/scenarios/simulate', {
+        const res = await fetch('/api/cmie/scenarios/simulate', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),

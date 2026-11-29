@@ -4,7 +4,7 @@ Calculates company vs industry averages, Dickinson 8-stage quantile distribution
 and 6-axis normalized radar profiles matching Streamlit pages/2_peer_benchmarks.py.
 """
 
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, Optional
 import math
 import numpy as np
 import pandas as pd
@@ -54,7 +54,7 @@ def compute_peer_benchmarks(
         "ownerships": [],
     })
 
-    companies_df = _db.get_companies()
+    companies_df = _db.get_companies(panel_mode)
     if companies_df.empty:
         raise ValueError("No companies available in directory.")
 
@@ -62,6 +62,8 @@ def compute_peer_benchmarks(
     matched = pd.DataFrame()
     if company_code is not None and company_code > 0:
         matched = companies_df[companies_df["company_code"] == company_code]
+        if matched.empty:
+            raise ValueError("Company has no observations in the selected dataset.")
 
     if matched.empty:
         m3_match = companies_df[companies_df["company_name"].str.contains("3M", case=False, na=False)]
@@ -77,12 +79,25 @@ def compute_peer_benchmarks(
     nse_symbol = str(company_row.get("nse_symbol", ""))
 
     # 2. Retrieve data
-    full_df = _db.get_active_financials(ft)
-    company_df = _db.get_company_detail(resolved_code)
+    full_df = _db.get_filtered_financials(ft)
+    company_df = _db.get_company_detail(resolved_code, ft)
     if company_df.empty:
-        # Fallback to slice from full_df
-        company_df = full_df[full_df["company_code"] == resolved_code].sort_values("year")
+        raise ValueError("Company has no observations in the selected fiscal-year range.")
 
+    if "vintage" in full_df and not _db._query(
+        "SELECT 1 FROM sqlite_schema WHERE name='cmie_company_classification'"
+    ).empty:
+        predicate, params = _db._vintage_predicate(panel_mode)
+        historical = _db._query(
+            "SELECT company_code,year,vintage,industry_group AS reported_industry "
+            f"FROM cmie_company_classification WHERE {predicate}",
+            params,
+        )
+        full_df = full_df.merge(historical, on=["company_code", "year", "vintage"], how="left")
+        full_df["industry_group"] = full_df["reported_industry"].combine_first(full_df["industry_group"])
+        focal = full_df[full_df["company_code"] == resolved_code].sort_values("year")
+        if not focal.empty:
+            industry_group = str(focal.iloc[-1]["industry_group"])
     industry_df = full_df[full_df["industry_group"] == industry_group]
 
     # Dominant life stage
@@ -95,7 +110,7 @@ def compute_peer_benchmarks(
     comp_avg_lev = float(company_df["leverage"].dropna().mean()) if not company_df.empty else 0.0
     comp_avg_prof = float(company_df["profitability"].dropna().mean()) if not company_df.empty else 0.0
     comp_avg_tang = float(company_df["tangibility"].dropna().mean()) if not company_df.empty else 0.0
-    current_borrowings = 0.0
+    current_borrowings = None
     if not company_df.empty and "borrowings" in company_df.columns:
         last_b = company_df.sort_values("year")["borrowings"].dropna()
         if not last_b.empty:
@@ -216,7 +231,7 @@ def compute_peer_benchmarks(
     master_findings = [
         f"**{company_name}** maintains an average leverage of **{comp_avg_lev:.1f}%**, positioning **{abs(gap_lev):.1f}pp {direction_lev}** its sector peers in *{industry_group}* (industry average: {ind_avg_lev:.1f}%).",
         f"Dominant life cycle classification is **{comp_stage}**, characterized by stable cash generation and established operational scale under Dickinson (2011) cash-flow pattern criteria.",
-        f"Average profitability (ROA) is **{comp_avg_prof:.1%}**, providing internal equity accretion to self-finance ongoing operational expenditures without structural gearing reliance.",
+        f"Average profitability (ROA) is **{comp_avg_prof:.1%}**." if pd.notna(comp_avg_prof) else "Profitability is unavailable for the selected observations.",
     ]
     for rf in f_rad:
         if "significantly" in rf:
@@ -244,7 +259,7 @@ def compute_peer_benchmarks(
             "avg_leverage": round(comp_avg_lev, 2),
             "avg_profitability": round(comp_avg_prof, 4),
             "avg_tangibility": round(comp_avg_tang, 4),
-            "current_borrowings": round(current_borrowings, 1),
+            "current_borrowings": round(current_borrowings, 1) if current_borrowings is not None else None,
             "n_years": len(company_series),
         },
         "company_series": company_series,

@@ -1,0 +1,12 @@
+# Yash224 Excel export follow-up
+
+The unified release excludes successful pre-IPO valuation workbook generation. The authenticated integration test must still confirm that the workbook is unavailable when the selected issuer has insufficient accepted evidence. The service returns a diagnostic and withholds the workbook in that case.
+
+| Defect | Verified evidence | Acceptance for Excel delivery |
+| --- | --- | --- |
+| Exact Swiggy filing has no accepted inputs | The official 541-page RHP and separate price-band addendum were verified. The local release snapshot has no reviewed Swiggy filing registration or accepted Swiggy facts. The current reader reports `ISSUER_NOT_FOUND`. | Register the exact issuer and filing versions. Publish reviewed facts with source coordinates, period, scope and unit. Confirm the accepted-evidence reader resolves the selected issuer and rejects a different issuer or a changed file hash. |
+| Comparable inputs are incomplete | The CMIE annual extract lacks the revenue, EBITDA and market valuation fields needed by the legacy peer model. Cached peer observations are marked unverified. The Swiggy filing identifies a listed comparator without supplying a verified cohort for that model. | Verify dated peer financials and valuations for the chosen cohort and model. Retain reproducible lineage, period, basis, currency and observation dates. Show an unavailable state if coverage is insufficient. |
+| Legacy calculation path lacks verified inputs | The former regression and NAV paths used fixed coefficients, diagnostics or hardcoded deal inputs. The guarded route currently withholds the workbook. | Connect approved calculations to accepted statutory and peer inputs. Validate formulas, assumptions, missing and explicit-zero behavior, and reconcile formula cells and results to an approved reference. |
+| Positive end-to-end proof remains outstanding | The prior authenticated run returned HTTP 422 for Swiggy. The release verifier keeps its successful download check available and records an explicit deferral for this release. | Run the normal authenticated download against an issuer with the required accepted inputs. Open the generated workbook, verify sheet and live-formula contracts, capture visual evidence, and rerun the unavailable and wrong-issuer checks. |
+
+The release checkpoint records the exact source hashes, physical RHP pages, observed candidate values and verification results. The release waiver applies only to successful Excel generation.

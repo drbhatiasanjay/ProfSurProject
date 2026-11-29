@@ -29,8 +29,9 @@ export const PlotlyChart: React.FC<PlotlyChartProps> = ({
     });
 
     const onResize = () => {
-      if (chartRef.current) {
-        Plotly.Plots.resize(chartRef.current);
+      const chart = chartRef.current;
+      if (chart?.isConnected && chart.offsetWidth > 0 && chart.offsetHeight > 0) {
+        void Plotly.Plots.resize(chart);
       }
     };
     window.addEventListener('resize', onResize);

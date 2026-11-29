@@ -22,7 +22,7 @@ export interface SessionResponse {
   user: AuthUser | null;
 }
 
-const API_BASE = 'http://localhost:8000';
+const API_BASE = '';
 
 export async function login(username: string, password: string): Promise<LoginResponse> {
   const res = await fetch(`${API_BASE}/api/auth/login`, {

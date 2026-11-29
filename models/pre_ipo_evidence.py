@@ -304,7 +304,10 @@ def compare(left, right, absolute="0.02", relative="0"):
 
 @contextmanager
 def connection():
-    from db import get_connection
+    try:
+        from db import get_connection
+    except ImportError:
+        from models.pre_ipo_database import get_db_connection as get_connection
     from models.pre_ipo_migrations import apply_migrations
     conn = get_connection()
     conn.row_factory = sqlite3.Row

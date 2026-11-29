@@ -5,6 +5,11 @@ import { WorkspaceGateway } from './components/gateway/WorkspaceGateway';
 import { UnifiedTopHeader } from './components/layout/UnifiedTopHeader';
 import { CollapsibleSidebar } from './components/layout/CollapsibleSidebar';
 import { ExecutiveHealthDashboard } from './components/studios/ExecutiveHealthDashboard';
+import { AnnualCompanyCharts } from './components/charts/AnnualCompanyCharts';
+import { AnnualPeerCharts } from './components/charts/AnnualPeerCharts';
+import { AnnualLeverageDiagnostics } from './components/charts/SerialDiagnosticCharts';
+import { AnnualChartControls, ChartNotice } from './components/shared/AnnualChartControls';
+import { useChartFilters } from './components/shared/ChartFilterContext';
 import { EnterpriseDataExplorer } from './components/studios/EnterpriseDataExplorer';
 import { SectorPeerBenchmarks } from './components/studios/SectorPeerBenchmarks';
 import { LifeStageDynamics } from './components/studios/LifeStageDynamics';
@@ -13,6 +18,18 @@ import { PanelEconometricsStudio } from './components/studios/PanelEconometricsS
 import { AdvancedEconometricsStudio } from './components/studios/AdvancedEconometricsStudio';
 import { EconometricsWorkbenchStudio } from './components/studios/EconometricsWorkbenchStudio';
 import { ScenarioStudio } from './components/studios/ScenarioStudio';
+import { StataStudio } from './components/studios/StataStudio';
+import { CompanyFinancingStudio } from './components/studios/CompanyFinancingStudio';
+import { CovenantHeadroomStudio } from './components/studios/CovenantHeadroomStudio';
+import { MLModelsStudio } from './components/studios/MLModelsStudio';
+import { ForecastingStudio } from './components/studios/ForecastingStudio';
+import { ClusteringStudio } from './components/studios/ClusteringStudio';
+import { AIAssistantStudio } from './components/studios/AIAssistantStudio';
+import { WorkspaceAdminHub } from './components/studios/WorkspaceAdminHub';
+import { PlatformOverview } from './components/studios/PlatformOverview';
+import { InteractionEffectsStudio } from './components/studios/InteractionEffectsStudio';
+import { BoardDeckStudio } from './components/studios/BoardDeckStudio';
+import { CompanyNavigatorStudio } from './components/studios/CompanyNavigatorStudio';
 import {
   TrendingUp,
   Shield,
@@ -45,6 +62,15 @@ export default function App() {
   const [yearMin, setYearMin] = useState<number>(2001);
   const [yearMax, setYearMax] = useState<number>(2025);
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
+  const [lifeStageFilter, setLifeStageFilter] = useState<string>('All');
+  const [eventPeriods, setEventPeriods] = useState<{ gfc: boolean; ibc: boolean; covid: boolean }>({
+    gfc: false,
+    ibc: false,
+    covid: false,
+  });
+  const [citationsOn, setCitationsOn] = useState<boolean>(true);
+  const [selectedBoardCompany, setSelectedBoardCompany] = useState<string | null>(null);
+  const { companyCode: chartCompanyCode } = useChartFilters();
 
   // Validate session on load
   useEffect(() => {
@@ -142,6 +168,13 @@ export default function App() {
           yearMax={yearMax}
           onChangeYearMax={setYearMax}
           onSwitchWorkspace={() => setWorkspace('gateway')}
+          lifeStageFilter={lifeStageFilter}
+          onChangeLifeStageFilter={setLifeStageFilter}
+          eventPeriods={eventPeriods}
+          onChangeEventPeriods={setEventPeriods}
+          citationsOn={citationsOn}
+          onChangeCitationsOn={setCitationsOn}
+          theme={theme}
         />
 
         {/* Main Content Area */}
@@ -196,7 +229,26 @@ export default function App() {
 
           {/* Dynamic Analytical Studio Canvas */}
           {activeStudio === 'dashboard' && (
+            <>
             <ExecutiveHealthDashboard
+              activePanel={activePanel}
+              yearMin={yearMin}
+              yearMax={yearMax}
+              theme={theme}
+            />
+            <section aria-label="Annual company financial bridges" className="space-y-4">
+              <h3 className="text-lg font-semibold">Annual company financial bridges</h3>
+              <AnnualChartControls panel={activePanel} showCompany />
+              <AnnualCompanyCharts panel={activePanel} companyCode={chartCompanyCode} yearMin={yearMin} yearMax={yearMax} theme={theme} view="dashboard" />
+              <ChartNotice title="Revenue-to-margin bridge" detail="The full bridge requires verified revenue, operating expenses and margin inputs on the same statement basis." />
+              <ChartNotice title="Capital allocation flows" detail="An allocation Sankey requires reported source-to-use flows. Annual financials supply net cash flows by activity." />
+            </section>
+            </>
+          )}
+
+          {activeStudio === 'data_explorer' && (
+            <EnterpriseDataExplorer
+              key={activePanel}
               activePanel={activePanel}
               yearMin={yearMin}
               yearMax={yearMax}
@@ -204,20 +256,15 @@ export default function App() {
             />
           )}
 
-          {activeStudio === 'data_explorer' && (
-            <EnterpriseDataExplorer
-              activePanel={activePanel}
-              yearMin={yearMin}
-              yearMax={yearMax}
-            />
-          )}
-
           {activeStudio === 'benchmarks' && (
+            <>
             <SectorPeerBenchmarks
               activePanel={activePanel}
               yearMin={yearMin}
               yearMax={yearMax}
             />
+            <AnnualPeerCharts panel={activePanel} yearMin={yearMin} yearMax={yearMax} theme={theme} />
+            </>
           )}
 
           {activeStudio === 'life_stage_dynamics' && (
@@ -225,6 +272,7 @@ export default function App() {
               activePanel={activePanel}
               yearMin={yearMin}
               yearMax={yearMax}
+              theme={theme}
             />
           )}
 
@@ -258,6 +306,7 @@ export default function App() {
               activePanel={activePanel}
               yearMin={yearMin}
               yearMax={yearMax}
+              theme={theme}
             />
           )}
 
@@ -269,47 +318,117 @@ export default function App() {
             />
           )}
 
+          {activeStudio === 'stata_studio' && (
+            <StataStudio
+              activePanel={activePanel}
+              yearMin={yearMin}
+              yearMax={yearMax}
+              theme={theme}
+            />
+          )}
+
+          {activeStudio === 'company_financing' && (
+            <CompanyFinancingStudio
+              activePanel={activePanel}
+              yearMin={yearMin}
+              yearMax={yearMax}
+              theme={theme}
+            />
+          )}
+
+          {activeStudio === 'covenant_headroom' && (
+            <CovenantHeadroomStudio activePanel={activePanel} />
+          )}
+
+          {activeStudio === 'ml_models' && (
+            <MLModelsStudio
+              activePanel={activePanel}
+              yearMin={yearMin}
+              yearMax={yearMax}
+            />
+          )}
+
+          {activeStudio === 'forecasting' && (
+            <>
+            <AnnualLeverageDiagnostics panel={activePanel} yearMin={yearMin} yearMax={yearMax} theme={theme} />
+            <ForecastingStudio
+              activePanel={activePanel}
+              yearMin={yearMin}
+              yearMax={yearMax}
+            />
+            </>
+          )}
+
+          {activeStudio === 'clustering' && (
+            <ClusteringStudio
+              activePanel={activePanel}
+              yearMin={yearMin}
+              yearMax={yearMax}
+            />
+          )}
+
+          {activeStudio === 'ai_assistant' && (
+            <AIAssistantStudio
+              activePanel={activePanel}
+              yearMin={yearMin}
+              yearMax={yearMax}
+              username={authUser?.username}
+              userRole={authUser?.role}
+            />
+          )}
+
+          {(activeStudio === 'workspace_admin_hub' || activeStudio === 'admin_activity' || activeStudio === 'settings') && (
+            <WorkspaceAdminHub
+              activePanel={activePanel}
+              username={authUser?.username}
+              userRole={authUser?.role}
+              theme={theme}
+              onChangeTheme={setTheme}
+              citationsOn={citationsOn}
+              onChangeCitationsOn={setCitationsOn}
+              onSwitchWorkspaceGateway={() => setWorkspace('gateway')}
+              onLaunchPromptInAI={() => setActiveStudio('ai_assistant')}
+            />
+          )}
+
+          {activeStudio === 'interaction_effects' && (
+            <InteractionEffectsStudio
+              activePanel={activePanel}
+              yearMin={yearMin}
+              yearMax={yearMax}
+            />
+          )}
+
+          {activeStudio === 'board_deck' && (
+            <BoardDeckStudio
+              username={authUser?.username}
+              initialCompanyCode={selectedBoardCompany}
+            />
+          )}
+
+          {activeStudio === 'company_navigator' && (
+            <CompanyNavigatorStudio
+              initialCompanyCode={selectedBoardCompany}
+              activePanel={activePanel}
+              yearMin={yearMin}
+              yearMax={yearMax}
+              theme={theme}
+              onOpenAnnualLedger={() => setActiveStudio('data_explorer')}
+              onOpenBoardDeck={(code) => {
+                setSelectedBoardCompany(code);
+                setActiveStudio('board_deck');
+              }}
+            />
+          )}
+
           {activeStudio === 'overview' && (
-            <div className="bg-[#0d1527] border border-cyan-500/20 rounded-2xl p-6 shadow-xl space-y-6">
-              <div>
-                <span className="text-[11px] font-bold text-cyan-400 uppercase tracking-wider font-mono">
-                  Studio 00 &middot; Theory &amp; Foundations
-                </span>
-                <h2 className="text-2xl font-black text-white tracking-tight mt-0.5">
-                  Academic Platform Overview
-                </h2>
-                <p className="text-xs text-slate-400 mt-1 max-w-2xl leading-relaxed">
-                  Theoretical orientation and empirical econometric framework examining corporate leverage dynamics across enterprise life stages.
-                </p>
-              </div>
-
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-                <div className="bg-slate-900/80 border border-white/10 rounded-xl p-5">
-                  <div className="text-xs font-bold text-indigo-400 uppercase mb-1">Theoretical Anchor 1</div>
-                  <h4 className="text-base font-bold text-white mb-2">Trade-Off Theory (TOT)</h4>
-                  <p className="text-xs text-slate-400 leading-relaxed">
-                    Firms balance tax shields of debt (tc &times; Debt) against expected costs of financial distress (PV of Financial Distress). Predicts higher leverage for mature, tangible cash cows.
-                  </p>
-                </div>
-
-                <div className="bg-slate-900/80 border border-white/10 rounded-xl p-5">
-                  <div className="text-xs font-bold text-cyan-400 uppercase mb-1">Theoretical Anchor 2</div>
-                  <h4 className="text-base font-bold text-white mb-2">Pecking Order Theory (POT)</h4>
-                  <p className="text-xs text-slate-400 leading-relaxed">
-                    Asymmetric information dictates a financing hierarchy: Internal Funds $\to$ Safe Debt $\to$ Equity. Highly profitable growth enterprises borrow less because internal cash flows suffice.
-                  </p>
-                </div>
-
-                <div className="bg-slate-900/80 border border-white/10 rounded-xl p-5">
-                  <div className="text-xs font-bold text-amber-400 uppercase mb-1">Empirical Method</div>
-                  <h4 className="text-base font-bold text-white mb-2">Dickinson (2011) Vector</h4>
-                  <p className="text-xs text-slate-400 leading-relaxed">
-                    Classifies enterprises into 5 life-cycle phases using cash-flow signs (OCF, ICF, FCF) avoiding ad-hoc firm age or size proxies:
-                    Mature = (+, -, -), Growth = (+, -, +).
-                  </p>
-                </div>
-              </div>
-            </div>
+            <PlatformOverview
+              activePanel={activePanel}
+              yearMin={yearMin}
+              yearMax={yearMax}
+              lifeStageFilter={lifeStageFilter}
+              onNavigateStudio={(studioId) => setActiveStudio(studioId)}
+            />
           )}
 
           {activeStudio !== 'dashboard' &&
@@ -321,7 +440,20 @@ export default function App() {
             activeStudio !== 'econometrics' &&
             activeStudio !== 'advanced_econ' &&
             activeStudio !== 'workbench' &&
-            activeStudio !== 'scenarios' && (
+            activeStudio !== 'interaction_effects' &&
+            activeStudio !== 'scenarios' &&
+            activeStudio !== 'stata_studio' &&
+            activeStudio !== 'company_financing' &&
+            activeStudio !== 'covenant_headroom' &&
+            activeStudio !== 'ml_models' &&
+            activeStudio !== 'forecasting' &&
+            activeStudio !== 'clustering' &&
+            activeStudio !== 'ai_assistant' &&
+            activeStudio !== 'board_deck' &&
+            activeStudio !== 'company_navigator' &&
+            activeStudio !== 'workspace_admin_hub' &&
+            activeStudio !== 'admin_activity' &&
+            activeStudio !== 'settings' && (
             <div className="bg-[#0d1527] border border-white/10 rounded-2xl p-8 shadow-xl text-center">
               <BookOpen className="w-10 h-10 text-cyan-400 mx-auto mb-3" />
               <h3 className="text-xl font-bold text-white mb-1 capitalize">

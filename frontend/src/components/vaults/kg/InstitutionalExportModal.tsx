@@ -109,11 +109,15 @@ export const InstitutionalExportModal: React.FC<InstitutionalExportModalProps> =
                 </div>
                 <div className="p-2 rounded bg-slate-900 border border-slate-800">
                   <div className="text-[10px] text-slate-400 uppercase">SHACL Validator</div>
-                  <div className="text-sm font-bold text-emerald-400">CONFORMS (0 Viol.)</div>
+                  <div className={`text-sm font-bold ${manifest.shacl_closed_world_conforms ? 'text-emerald-400' : 'text-rose-400'}`}>
+                    {manifest.shacl_closed_world_conforms ? 'CONFORMS (0 Viol.)' : 'NON-CONFORMANT'}
+                  </div>
                 </div>
                 <div className="p-2 rounded bg-slate-900 border border-slate-800">
                   <div className="text-[10px] text-slate-400 uppercase">W3C PROV-O</div>
-                  <div className="text-sm font-bold text-indigo-400">100% Locked</div>
+                  <div className={`text-sm font-bold ${manifest.w3c_prov_o_provenance_locked ? 'text-indigo-400' : 'text-amber-400'}`}>
+                    {manifest.w3c_prov_o_provenance_locked ? '100% Locked' : 'QUARANTINED'}
+                  </div>
                 </div>
               </div>
 

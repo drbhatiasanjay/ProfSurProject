@@ -375,7 +375,9 @@ def get_facts_by_section(section_id: str) -> List[Dict[str, Any]]:
 def get_section_summary_metrics() -> List[Dict[str, Any]]:
     """
     Computes aggregate metrics per statutory section:
-    Total facts, entity count, total quantified exposure in Cr, and severity distribution.
+    Total facts, entity count, segregated offering proceeds vs contingent financial exposure in Cr,
+    and severity distribution.
+    Enforces Rule F17: Segregated exposure metrics with zero double-counting.
     """
     from models.pre_ipo_section_taxonomy import SEBI_ICDR_SECTIONS
     
@@ -383,7 +385,15 @@ def get_section_summary_metrics() -> List[Dict[str, Any]]:
     for sec_id, sec in sorted(SEBI_ICDR_SECTIONS.items(), key=lambda x: x[1].section_number):
         section_facts = [f for f in HCCH_VERBATIM_FACTS if f.statutory_section_id == sec_id]
         
-        total_cr = sum(f.quant_impact_cr for f in section_facts if f.quant_impact_cr is not None)
+        # Segregate capital offering proceeds from contingent liabilities/risk exposure
+        offering_proceeds = sum(
+            f.quant_impact_cr for f in section_facts
+            if f.quant_impact_cr is not None and f.entity_type == "OFFERING"
+        )
+        contingent_exposure = sum(
+            f.quant_impact_cr for f in section_facts
+            if f.quant_impact_cr is not None and f.entity_type != "OFFERING"
+        )
         severities = {
             "CRITICAL_RISK": sum(1 for f in section_facts if f.statutory_severity == "CRITICAL_RISK"),
             "HIGH_ALERT": sum(1 for f in section_facts if f.statutory_severity == "HIGH_ALERT"),
@@ -400,7 +410,8 @@ def get_section_summary_metrics() -> List[Dict[str, Any]]:
             "description": sec.description,
             "totalFacts": len(section_facts),
             "entityCount": len(entities),
-            "totalFinancialExposureCr": total_cr,
+            "offeringProceedsCr": round(offering_proceeds, 2),
+            "totalFinancialExposureCr": round(contingent_exposure, 2),
             "severities": severities,
             "keyEntities": entities[:4]
         })
@@ -410,12 +421,13 @@ def get_section_drilldown(section_id: str) -> Dict[str, Any]:
     """
     Returns full drill-down data for a statutory section:
     Metadata, verbatim facts, and a scoped @xyflow/react canvas sub-graph.
+    Fails closed with KeyError if section_id is unknown (Rule F11).
     """
     from models.pre_ipo_section_taxonomy import SEBI_ICDR_SECTIONS
     
     sec = SEBI_ICDR_SECTIONS.get(section_id)
     if not sec:
-        sec = SEBI_ICDR_SECTIONS["SEC_06_LEGAL_LITIGATION"]
+        raise KeyError(f"Statutory section ID '{section_id}' not found in taxonomy.")
     
     facts = [f for f in HCCH_VERBATIM_FACTS if f.statutory_section_id == sec.section_id]
     

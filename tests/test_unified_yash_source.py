@@ -1,0 +1,77 @@
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from models import version_telemetry
+from scripts.deploy_unified_gcp import (
+    require_reviewed_yash_source,
+    verify_staged_frontend,
+    verify_staged_yash_source,
+)
+
+
+def _git(root: Path, *args: str) -> str:
+    return subprocess.check_output(["git", "-C", str(root), *args], text=True).strip()
+
+
+@pytest.fixture
+def reviewed_source(tmp_path):
+    root = tmp_path / "reviewed"
+    (root / "api").mkdir(parents=True)
+    (root / "api/server.py").write_text("app = 'reviewed'\n", encoding="utf-8")
+    _git(root, "init", "-q")
+    _git(root, "add", "api/server.py")
+    _git(root, "-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "-qm", "fixture")
+    return root, _git(root, "rev-parse", "HEAD")
+
+
+def test_requires_expected_clean_yash_checkout(reviewed_source):
+    root, commit = reviewed_source
+    assert require_reviewed_yash_source(root, commit) == commit
+    with pytest.raises(ValueError, match="Expected"):
+        require_reviewed_yash_source(root, "0" * len(commit))
+    with pytest.raises(ValueError, match="full reviewed"):
+        require_reviewed_yash_source(root, commit[:7])
+    (root / "api/extra.py").touch()
+    with pytest.raises(ValueError, match="changes in reviewed build inputs"):
+        require_reviewed_yash_source(root, commit)
+
+
+def test_stage_checks_the_actual_backend_bytes(reviewed_source, tmp_path):
+    root, _ = reviewed_source
+    staged = tmp_path / "candidate"
+    (staged / "api").mkdir(parents=True)
+    server = staged / "api/server.py"
+    server.write_text("app = 'old data'\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="differs"):
+        verify_staged_yash_source(root, staged)
+    server.write_bytes((root / "api/server.py").read_bytes())
+    verify_staged_yash_source(root, staged)
+    (staged / "api/legacy.py").touch()
+    with pytest.raises(RuntimeError, match="Unexpected Yash224"):
+        verify_staged_yash_source(root, staged)
+
+
+def test_stage_rejects_stale_frontend_assets(tmp_path):
+    dist, staged = tmp_path / "dist", tmp_path / "staged"
+    for directory in (dist, staged):
+        directory.mkdir()
+        (directory / "index.html").write_text("current", encoding="utf-8")
+    verify_staged_frontend(dist, staged)
+    (staged / "old.js").touch()
+    with pytest.raises(RuntimeError, match="unexpected files"):
+        verify_staged_frontend(dist, staged)
+
+
+def test_explicit_yash_revision_generates_fresh_telemetry(tmp_path, monkeypatch):
+    (tmp_path / "version.json").write_text(
+        '{"bundle":{"release_id":"stale"},"modules":{"yash224":{"commit":"stale"}}}',
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(version_telemetry, "REPO_ROOT", tmp_path)
+    monkeypatch.setattr(version_telemetry, "get_git_commit", lambda path: "0123456789")
+    assert version_telemetry.get_version_telemetry()["modules"]["yash224"]["commit"] == "stale"
+    reviewed = "e" * 40
+    telemetry = version_telemetry.get_version_telemetry(yash_commit=reviewed)
+    assert telemetry["modules"]["yash224"]["commit"] == reviewed

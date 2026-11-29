@@ -416,9 +416,19 @@ export const KnowledgeGraphStudioVault: React.FC<KnowledgeGraphStudioVaultProps>
                 <h1 className="text-lg font-bold text-slate-100 tracking-tight">
                   Generic FIBO-Aligned Pre-IPO Financial Knowledge Graph
                 </h1>
-                <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">
-                  SHACL VALIDATED
-                </span>
+                {shaclReport === null ? (
+                  <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-500/10 text-slate-400 border border-slate-500/30 animate-pulse">
+                    SHACL VERIFYING...
+                  </span>
+                ) : shaclReport.conforms ? (
+                  <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">
+                    SHACL VALIDATED
+                  </span>
+                ) : (
+                  <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-rose-500/10 text-rose-400 border border-rose-500/30">
+                    SHACL AUDIT FAILED ({shaclReport.violationCount} Violations)
+                  </span>
+                )}
               </div>
               <p className="text-xs text-slate-400 mt-0.5">
                 Closed-world SEBI ICDR compliance & multi-hop forensic contagion analysis · Single Source of Truth

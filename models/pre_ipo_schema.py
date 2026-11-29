@@ -72,11 +72,11 @@ class IndebtednessSchedule:
 
     @property
     def net_funded_debt_cr(self) -> float:
-        return max(0.0, self.funded_bank_debt_cr - self.cash_and_equivalents_cr)
+        return self.funded_bank_debt_cr - self.cash_and_equivalents_cr
 
     @property
     def net_economic_debt_cr(self) -> float:
-        return max(0.0, self.total_economic_indebtedness_cr - self.cash_and_equivalents_cr)
+        return self.total_economic_indebtedness_cr - self.cash_and_equivalents_cr
 
     @property
     def floating_rate_debt_pct(self) -> float:

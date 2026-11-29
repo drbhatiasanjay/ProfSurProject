@@ -104,7 +104,7 @@ export const StageTransitions: React.FC<StageTransitionsProps> = ({
   useEffect(() => {
     setLoading(true);
     const panelId = activePanel.toLowerCase().replace(/[^a-z0-9]/g, '_');
-    const url = `http://localhost:8000/api/cmie/stage-transitions?panel=${encodeURIComponent(
+    const url = `/api/cmie/stage-transitions?panel=${encodeURIComponent(
       panelId
     )}&year_min=${yearMin}&year_max=${yearMax}`;
 

@@ -113,7 +113,7 @@ export const AdvancedEconometricsStudio: React.FC<AdvancedEconometricsStudioProp
     }
     setError(null);
 
-    const url = `http://localhost:8000/api/cmie/advanced-econometrics?panel=${encodeURIComponent(
+    const url = `/api/cmie/advanced-econometrics?panel=${encodeURIComponent(
       activePanel
     )}&year_min=${yearMin}&year_max=${yearMax}&stage_a=${encodeURIComponent(
       stageA

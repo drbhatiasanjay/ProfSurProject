@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import Plotly from 'plotly.js-dist-min';
 import { ResultsInterpretationPanel } from '../shared/ResultsInterpretationPanel';
 import { CollapsibleInsightBox } from '../shared/CollapsibleInsightBox';
+import { CompanyCashFlowHistory } from './CompanyCashFlowHistory';
 import {
   GitFork,
   Layers,
@@ -41,7 +42,10 @@ const PlotlyChart: React.FC<{ data: any[]; layout: any; config?: any; style?: Re
       ...config,
     });
     const onResize = () => {
-      if (chartRef.current) Plotly.Plots.resize(chartRef.current);
+      const chart = chartRef.current;
+      if (chart?.isConnected && chart.offsetWidth > 0 && chart.offsetHeight > 0) {
+        void Plotly.Plots.resize(chart);
+      }
     };
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
@@ -216,6 +220,7 @@ interface LifeStageDynamicsProps {
   activePanel: string;
   yearMin: number;
   yearMax: number;
+  theme: 'dark' | 'light';
 }
 
 const STAGE_ORDER = ['Startup', 'Growth', 'Maturity', 'Shakeout1', 'Shakeout2', 'Shakeout3', 'Decline', 'Decay'];
@@ -237,12 +242,14 @@ const tabs = [
   'Stage Pathways',
   'COVID Cohorts',
   'Company Profiler',
+  'Company Cash Flows',
 ];
 
 export const LifeStageDynamics: React.FC<LifeStageDynamicsProps> = ({
   activePanel,
   yearMin: initialYearMin,
   yearMax: initialYearMax,
+  theme,
 }) => {
   const [activeTab, setActiveTab] = useState<number>(0);
   const [data, setData] = useState<DynamicsData | null>(null);
@@ -389,18 +396,6 @@ export const LifeStageDynamics: React.FC<LifeStageDynamicsProps> = ({
     document.body.removeChild(link);
   };
 
-  if (loading && !data) {
-    return (
-      <div className="bg-[#0d1527] border border-white/10 rounded-2xl p-16 text-center">
-        <div className="inline-block w-9 h-9 border-2 border-cyan-400 border-t-transparent rounded-full animate-spin mb-4" />
-        <h3 className="text-base font-semibold text-slate-100">Computing Knowledge Graph & Markov Transitions...</h3>
-        <p className="text-xs text-slate-400 mt-1">
-          Evaluating 10,000+ nodes, 80,000+ transitions and corporate stage paths across capital_structure.db
-        </p>
-      </div>
-    );
-  }
-
   const markov = data?.tab_markov;
   const events = data?.tab_events;
   const paths = data?.tab_paths;
@@ -436,7 +431,6 @@ export const LifeStageDynamics: React.FC<LifeStageDynamicsProps> = ({
           </div>
         </div>
 
-        {/* 5 Tab Navigation Bar (Exact match to Streamlit tabs) */}
         <div className="flex items-center gap-1 mt-5 border-b border-slate-800 -mb-4 overflow-x-auto">
           {tabs.map((tabLabel, idx) => (
             <button
@@ -453,6 +447,22 @@ export const LifeStageDynamics: React.FC<LifeStageDynamicsProps> = ({
           ))}
         </div>
       </div>
+
+      {activeTab < 4 && loading && !data && (
+        <p role="status" className="rounded-2xl border border-white/10 p-12 text-center">
+          Computing life-stage transitions…
+        </p>
+      )}
+
+      {activeTab === 5 && (
+        <CompanyCashFlowHistory
+          key={activePanel}
+          panel={activePanel}
+          yearMin={initialYearMin}
+          yearMax={initialYearMax}
+          theme={theme}
+        />
+      )}
 
       {/* ═════════════════════════════════════════════════════════════════════ */}
       {/* TAB 0: Transition Probabilities */}

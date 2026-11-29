@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Dict, Any, List, Optional, Set, Tuple
 import json
 import logging
+import threading
 import duckdb
 import networkx as nx
 
@@ -55,92 +56,216 @@ class PreIPOPropertyGraphEngine:
     """
     In-process, zero-external-daemon Property Graph Engine.
     Combines DuckDB relational persistence with NetworkX multi-hop graph analytics.
+    Enforces thread safety via RLock and transactional atomic replacement.
     """
 
     def __init__(self, db_path: Optional[Path] = None, in_memory: bool = False):
         self.in_memory = in_memory
         self.db_path = str(db_path or DEFAULT_DB_PATH) if not in_memory else ":memory:"
+        self._lock = threading.RLock()
         self.conn = duckdb.connect(self.db_path)
         self.graph = nx.MultiDiGraph()
         self._init_schema()
+        self._load_from_duckdb()
 
     def _init_schema(self):
         """Initializes relational tables for nodes and edges."""
-        self.conn.execute("""
-            CREATE TABLE IF NOT EXISTS kg_nodes (
-                id VARCHAR PRIMARY KEY,
-                label VARCHAR NOT NULL,
-                properties JSON,
-                source_document VARCHAR,
-                page_number INTEGER,
-                bounding_box VARCHAR,
-                confidence_score DOUBLE,
-                verbatim_quote VARCHAR
-            );
-        """)
-        self.conn.execute("""
-            CREATE TABLE IF NOT EXISTS kg_edges (
-                source_id VARCHAR NOT NULL,
-                target_id VARCHAR NOT NULL,
-                relationship VARCHAR NOT NULL,
-                properties JSON,
-                weight DOUBLE DEFAULT 1.0,
-                PRIMARY KEY (source_id, target_id, relationship)
-            );
-        """)
+        with self._lock:
+            self.conn.execute("""
+                CREATE TABLE IF NOT EXISTS kg_nodes (
+                    id VARCHAR PRIMARY KEY,
+                    label VARCHAR NOT NULL,
+                    properties JSON,
+                    source_document VARCHAR,
+                    page_number INTEGER,
+                    bounding_box VARCHAR,
+                    confidence_score DOUBLE,
+                    verbatim_quote VARCHAR
+                );
+            """)
+            self.conn.execute("""
+                CREATE TABLE IF NOT EXISTS kg_edges (
+                    source_id VARCHAR NOT NULL,
+                    target_id VARCHAR NOT NULL,
+                    relationship VARCHAR NOT NULL,
+                    properties JSON,
+                    weight DOUBLE DEFAULT 1.0,
+                    PRIMARY KEY (source_id, target_id, relationship)
+                );
+            """)
+
+    def _load_from_duckdb(self):
+        """Reloads persisted nodes and edges from DuckDB into in-memory NetworkX graph."""
+        with self._lock:
+            try:
+                node_rows = self.conn.execute(
+                    "SELECT id, label, properties, source_document, page_number, bounding_box, confidence_score, verbatim_quote FROM kg_nodes"
+                ).fetchall()
+                for row in node_rows:
+                    props = json.loads(row[2]) if row[2] else {}
+                    bbox = json.loads(row[5]) if row[5] else None
+                    self.graph.add_node(
+                        row[0],
+                        label=row[1],
+                        properties=props,
+                        source_document=row[3],
+                        page_number=row[4],
+                        bounding_box=bbox,
+                        confidence_score=row[6],
+                        verbatim_quote=row[7]
+                    )
+
+                edge_rows = self.conn.execute(
+                    "SELECT source_id, target_id, relationship, properties, weight FROM kg_edges"
+                ).fetchall()
+                for erow in edge_rows:
+                    eprops = json.loads(erow[3]) if erow[3] else {}
+                    self.graph.add_edge(
+                        erow[0],
+                        erow[1],
+                        key=erow[2],
+                        relationship=erow[2],
+                        properties=eprops,
+                        weight=erow[4]
+                    )
+            except Exception as e:
+                logger.warning(f"Failed to reload from DuckDB: {e}")
 
     def clear(self):
         """Clears all nodes and edges from memory and database."""
-        self.conn.execute("DELETE FROM kg_edges;")
-        self.conn.execute("DELETE FROM kg_nodes;")
-        self.graph.clear()
+        with self._lock:
+            self.conn.execute("DELETE FROM kg_edges;")
+            self.conn.execute("DELETE FROM kg_nodes;")
+            self.graph.clear()
+
+    def atomic_replace(self, nodes: List[GraphNode], edges: List[GraphEdge]):
+        """
+        Atomically replaces graph content in DuckDB and in-memory NetworkX graph.
+        Guarantees zero partial state on failure, rejects dangling edges, and rolls back cleanly.
+        """
+        # Validate that all nodes and edges are proper dataclass instances
+        for n in nodes:
+            if not isinstance(n, GraphNode):
+                raise RuntimeError(f"Atomic KG replacement failed: expected GraphNode instance, got {type(n)}")
+        for e in edges:
+            if not isinstance(e, GraphEdge):
+                raise RuntimeError(f"Atomic KG replacement failed: expected GraphEdge instance, got {type(e)}")
+
+        # E13: Validate no dangling edges
+        node_ids = {n.id for n in nodes}
+        for e in edges:
+            if e.source_id not in node_ids or e.target_id not in node_ids:
+                raise ValueError(
+                    f"Dangling edge: source '{e.source_id}' or target '{e.target_id}' does not exist in nodes"
+                )
+
+        old_graph = self.graph.copy()
+        with self._lock:
+            try:
+                self.conn.execute("BEGIN TRANSACTION;")
+                self.conn.execute("DELETE FROM kg_edges;")
+                self.conn.execute("DELETE FROM kg_nodes;")
+
+                new_graph = nx.MultiDiGraph()
+                for node in nodes:
+                    bbox_str = json.dumps(node.bounding_box) if node.bounding_box else None
+                    props_str = json.dumps(node.properties)
+                    self.conn.execute("""
+                        INSERT OR REPLACE INTO kg_nodes (
+                            id, label, properties, source_document, page_number,
+                            bounding_box, confidence_score, verbatim_quote
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+                    """, [
+                        node.id, node.label, props_str, node.source_document,
+                        node.page_number, bbox_str, node.confidence_score, node.verbatim_quote
+                    ])
+                    new_graph.add_node(
+                        node.id,
+                        label=node.label,
+                        properties=node.properties,
+                        source_document=node.source_document,
+                        page_number=node.page_number,
+                        bounding_box=node.bounding_box,
+                        confidence_score=node.confidence_score,
+                        verbatim_quote=node.verbatim_quote
+                    )
+
+                for edge in edges:
+                    props_str = json.dumps(edge.properties)
+                    self.conn.execute("""
+                        INSERT OR REPLACE INTO kg_edges (
+                            source_id, target_id, relationship, properties, weight
+                        ) VALUES (?, ?, ?, ?, ?);
+                    """, [
+                        edge.source_id, edge.target_id, edge.relationship, props_str, edge.weight
+                    ])
+                    new_graph.add_edge(
+                        edge.source_id,
+                        edge.target_id,
+                        key=edge.relationship,
+                        relationship=edge.relationship,
+                        properties=edge.properties,
+                        weight=edge.weight
+                    )
+
+                self.conn.execute("COMMIT;")
+                self.graph = new_graph
+            except Exception as exc:
+                try:
+                    self.conn.execute("ROLLBACK;")
+                except Exception:
+                    pass
+                self.graph = old_graph
+                raise RuntimeError(f"Atomic KG replacement failed: {exc}") from exc
 
     def add_node(self, node: GraphNode):
         """Persists a node to DuckDB and in-memory NetworkX graph."""
-        bbox_str = json.dumps(node.bounding_box) if node.bounding_box else None
-        props_str = json.dumps(node.properties)
+        with self._lock:
+            bbox_str = json.dumps(node.bounding_box) if node.bounding_box else None
+            props_str = json.dumps(node.properties)
 
-        self.conn.execute("""
-            INSERT OR REPLACE INTO kg_nodes (
-                id, label, properties, source_document, page_number,
-                bounding_box, confidence_score, verbatim_quote
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?);
-        """, [
-            node.id, node.label, props_str, node.source_document,
-            node.page_number, bbox_str, node.confidence_score, node.verbatim_quote
-        ])
+            self.conn.execute("""
+                INSERT OR REPLACE INTO kg_nodes (
+                    id, label, properties, source_document, page_number,
+                    bounding_box, confidence_score, verbatim_quote
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?);
+            """, [
+                node.id, node.label, props_str, node.source_document,
+                node.page_number, bbox_str, node.confidence_score, node.verbatim_quote
+            ])
 
-        self.graph.add_node(
-            node.id,
-            label=node.label,
-            properties=node.properties,
-            source_document=node.source_document,
-            page_number=node.page_number,
-            bounding_box=node.bounding_box,
-            confidence_score=node.confidence_score,
-            verbatim_quote=node.verbatim_quote
-        )
+            self.graph.add_node(
+                node.id,
+                label=node.label,
+                properties=node.properties,
+                source_document=node.source_document,
+                page_number=node.page_number,
+                bounding_box=node.bounding_box,
+                confidence_score=node.confidence_score,
+                verbatim_quote=node.verbatim_quote
+            )
 
     def add_edge(self, edge: GraphEdge):
         """Persists an edge to DuckDB and in-memory NetworkX graph."""
-        props_str = json.dumps(edge.properties)
+        with self._lock:
+            props_str = json.dumps(edge.properties)
 
-        self.conn.execute("""
-            INSERT OR REPLACE INTO kg_edges (
-                source_id, target_id, relationship, properties, weight
-            ) VALUES (?, ?, ?, ?, ?);
-        """, [
-            edge.source_id, edge.target_id, edge.relationship, props_str, edge.weight
-        ])
+            self.conn.execute("""
+                INSERT OR REPLACE INTO kg_edges (
+                    source_id, target_id, relationship, properties, weight
+                ) VALUES (?, ?, ?, ?, ?);
+            """, [
+                edge.source_id, edge.target_id, edge.relationship, props_str, edge.weight
+            ])
 
-        self.graph.add_edge(
-            edge.source_id,
-            edge.target_id,
-            key=edge.relationship,
-            relationship=edge.relationship,
-            properties=edge.properties,
-            weight=edge.weight
-        )
+            self.graph.add_edge(
+                edge.source_id,
+                edge.target_id,
+                key=edge.relationship,
+                relationship=edge.relationship,
+                properties=edge.properties,
+                weight=edge.weight
+            )
 
     def get_node(self, node_id: str) -> Optional[GraphNode]:
         """Retrieves a single node by ID."""
@@ -162,14 +287,10 @@ class PreIPOPropertyGraphEngine:
         """
         Extracts an egocentric subgraph up to max_depth hops.
         Returns dictionary formatted for @xyflow/react canvas rendering.
+        Fails closed with empty result if start_node_id does not exist (Rule F11).
         """
         if start_node_id not in self.graph:
-            if "HCCH" in self.graph:
-                start_node_id = "HCCH"
-            elif len(self.graph.nodes) > 0:
-                return self._export_to_canvas(self.graph)
-            else:
-                return {"nodes": [], "edges": []}
+            return {"nodes": [], "edges": []}
 
         visited_nodes: Set[str] = {start_node_id}
         current_layer: Set[str] = {start_node_id}

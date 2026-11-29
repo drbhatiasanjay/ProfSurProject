@@ -3,6 +3,9 @@ Load Stata data into SQLite database with clean schema.
 Creates normalized tables for companies, financials, ownership, market indices, and life stages.
 """
 
+import argparse
+from pathlib import Path
+
 import pandas as pd
 import sqlite3
 import os
@@ -16,12 +19,12 @@ def load_data():
     print(f"Loaded {df.shape[0]:,} rows x {df.shape[1]} columns")
     return df
 
-def create_database(df):
-    # Remove old DB if exists
-    if os.path.exists(DB_PATH):
-        os.remove(DB_PATH)
-
-    conn = sqlite3.connect(DB_PATH)
+def create_database(df, db_path=None):
+    db_path = Path(db_path if db_path is not None else DB_PATH)
+    # Reserve a new path without allowing a clean install to overwrite a working database.
+    with db_path.open("xb"):
+        pass
+    conn = sqlite3.connect(db_path)
     cur = conn.cursor()
     cur.execute("PRAGMA journal_mode=WAL")
     cur.execute("PRAGMA foreign_keys=ON")
@@ -352,13 +355,21 @@ def create_database(df):
 
     conn.commit()
     conn.close()
-    db_size = os.path.getsize(DB_PATH)
-    print(f"\nDatabase created: {DB_PATH}")
+    from cmie.annual_backfill import backfill
+    from migrations.run_migration import apply_migration
+
+    migrations = Path(__file__).resolve().parent / "migrations"
+    for name in ("001_datav2_vintage.sql", "006_cmie_annual.sql"):
+        apply_migration(migrations / name, db_path)
+    backfill(db_path, Path(DTA_PATH).resolve().parent, "thesis")
+
+    db_size = db_path.stat().st_size
+    print(f"\nDatabase created: {db_path}")
     print(f"Size: {db_size / 1024 / 1024:.1f} MB")
 
 
-def verify_database():
-    conn = sqlite3.connect(DB_PATH)
+def verify_database(db_path=None):
+    conn = sqlite3.connect(db_path if db_path is not None else DB_PATH)
     cur = conn.cursor()
     print("\n=== Verification ===")
     for table in ["companies", "life_stages", "financials", "ownership", "market_index"]:
@@ -383,6 +394,8 @@ def verify_database():
 
 
 if __name__ == "__main__":
-    df = load_data()
-    create_database(df)
-    verify_database()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--database", required=True, type=Path)
+    args = parser.parse_args()
+    create_database(load_data(), args.database)
+    verify_database(args.database)

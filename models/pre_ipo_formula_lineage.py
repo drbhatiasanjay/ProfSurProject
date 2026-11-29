@@ -17,6 +17,11 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Any, Optional, Callable
 
 
+class FormulaNotFoundError(KeyError):
+    """Raised when a requested formula ID is not registered in the lineage engine."""
+    pass
+
+
 @dataclass
 class CanonicalAttributeSpec:
     """Defines one of the 84 Canonical Statutory Attributes."""
@@ -302,7 +307,7 @@ def execute_formula_lineage_calc(
     """
     node = get_formula_by_id(formula_id)
     if node is None:
-        raise ValueError(f"Unknown formula ID: '{formula_id}'")
+        raise FormulaNotFoundError(f"Unknown formula ID: '{formula_id}'")
 
     if formula_id == "deal_integrity_reconciliation":
         total = attributes.get("total_issue_size_cr")
@@ -389,18 +394,30 @@ def execute_formula_lineage_calc(
         }
 
     elif formula_id == "normalized_ebitda_margin":
+        if not attributes or "reported_ebitda_cr" not in attributes or attributes.get("reported_ebitda_cr") is None:
+            return {
+                "formulaId": formula_id,
+                "conforms": False,
+                "status": "MISSING_INPUTS",
+                "resultValue": None,
+                "inputs": attributes,
+            }
         rep_ebitda = attributes.get("reported_ebitda_cr")
-        if rep_ebitda is None:
-            rep_ebitda = 2150.0
         rebates = attributes.get("parent_trade_discounts_cr")
         if rebates is None:
-            rebates = 471.0
+            rebates = 0.0
         rev = attributes.get("revenue_fy_curr")
-        if rev is None:
-            rev = 12500.0
+        if rev is None or rev <= 0:
+            return {
+                "formulaId": formula_id,
+                "conforms": False,
+                "status": "INVALID_DOMAIN",
+                "resultValue": None,
+                "inputs": attributes,
+            }
         norm_ebitda = rep_ebitda - rebates
-        rep_margin = round((rep_ebitda / rev) * 100.0, 2) if rev > 0 else 0.0
-        norm_margin = round((norm_ebitda / rev) * 100.0, 2) if rev > 0 else 0.0
+        rep_margin = round((rep_ebitda / rev) * 100.0, 2)
+        norm_margin = round((norm_ebitda / rev) * 100.0, 2)
         return {
             "formulaId": formula_id,
             "conforms": True,

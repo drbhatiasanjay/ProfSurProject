@@ -80,14 +80,84 @@ def validate_prospectus_graph(
 
     # 1. Parse Data Graph (ABox)
     data_graph = rdflib.Graph()
-    data_graph.parse(data=data_graph_ttl, format="turtle")
+    if data_graph_ttl and data_graph_ttl.strip():
+        data_graph.parse(data=data_graph_ttl, format="turtle")
+
+    if len(data_graph) == 0:
+        return SHACLValidationResult(
+            conforms=False,
+            violation_count=1,
+            warning_count=0,
+            info_count=0,
+            violations=[
+                SHACLViolationItem(
+                    focus_node="DataGraph",
+                    result_path="DataGraph",
+                    message="Data graph is empty (0 triples). Statutory validation fails closed.",
+                    severity="Violation",
+                )
+            ],
+            raw_text="Validation Report\nConforms: False\nData graph is empty (0 triples)",
+        )
 
     # 2. Parse Shapes Graph
     shapes_graph = rdflib.Graph()
     if shapes_graph_ttl is not None:
-        shapes_graph.parse(data=shapes_graph_ttl, format="turtle")
+        if shapes_graph_ttl.strip():
+            shapes_graph.parse(data=shapes_graph_ttl, format="turtle")
     else:
         shapes_graph = get_shapes_graph()
+
+    if len(shapes_graph) == 0:
+        return SHACLValidationResult(
+            conforms=False,
+            violation_count=1,
+            warning_count=0,
+            info_count=0,
+            violations=[
+                SHACLViolationItem(
+                    focus_node="ShapesGraph",
+                    result_path="ShapesGraph",
+                    message="SHACL shapes graph is empty or missing constraints. Statutory validation fails closed.",
+                    severity="Violation",
+                )
+            ],
+            raw_text="Validation Report\nConforms: False\nSHACL shapes graph is empty or missing constraints",
+        )
+
+    # E11 Target class check: Prospectus data graph must contain target instances
+    target_predicates = [
+        rdflib.URIRef("https://spec.edmcouncil.org/fibo/ontology/SEC/Equities/EquityInitialPublicOfferings/InitialPublicOffering"),
+        rdflib.URIRef("https://spec.edmcouncil.org/fibo/ontology/SEC/Securities/SEBI_ICDR_2018/InitialPublicOffering"),
+        rdflib.URIRef("https://spec.edmcouncil.org/fibo/ontology/SEC/Securities/SEBI_ICDR_2018/StatutorySection"),
+        rdflib.URIRef("https://spec.edmcouncil.org/fibo/ontology/SEC/Securities/SEBI_ICDR_2018/IssuerCompany"),
+        rdflib.URIRef("https://spec.edmcouncil.org/fibo/ontology/SEC/Securities/SEBI_ICDR_2018/PromoterRole"),
+        rdflib.URIRef("https://spec.edmcouncil.org/fibo/ontology/SEC/Securities/SEBI_ICDR_2018/LitigationProceeding"),
+    ]
+    # Check if data_graph has any target instances or rdf:type ending with target names
+    has_target = False
+    for s, p, o in data_graph.triples((None, rdflib.RDF.type, None)):
+        if o in target_predicates or any(str(o).endswith(t.split("/")[-1]) for t in [str(tp) for tp in target_predicates]):
+            has_target = True
+            break
+
+    # If data graph has arbitrary triples (e.g. <urn:unrelated>) without matching target classes, fail closed
+    if not has_target and not any("Company" in str(o) for _, _, o in data_graph.triples((None, rdflib.RDF.type, None))):
+        return SHACLValidationResult(
+            conforms=False,
+            violation_count=1,
+            warning_count=0,
+            info_count=0,
+            violations=[
+                SHACLViolationItem(
+                    focus_node="ProspectusTargetCoverage",
+                    result_path="sh:targetClass",
+                    message="Mandatory statutory target class instances (e.g. InitialPublicOffering, StatutorySection) are absent from data graph",
+                    severity="Violation",
+                )
+            ],
+            raw_text="Validation Report\nConforms: False\nMandatory statutory target class instances absent",
+        )
 
     # 3. Include TBox definitions for ontology vocabulary resolution
     tbox_graph = get_tbox_graph()

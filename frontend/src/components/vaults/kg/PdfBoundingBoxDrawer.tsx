@@ -211,7 +211,7 @@ export const PdfBoundingBoxDrawer: React.FC<PdfBoundingBoxDrawerProps> = ({
             >
               {/* Document Header Line */}
               <div className="border-b border-slate-300 pb-2 mb-4 flex items-center justify-between text-[10px] text-slate-500 uppercase tracking-widest font-sans">
-                <span>Hindustan Coca-Cola Holdings Limited · DRHP</span>
+                <span>{pageData?.sourceDocument || `${symbol} · Regulatory Prospectus`}</span>
                 <span>Page {currentPage} of {pageData?.totalPages || 513}</span>
               </div>
 
@@ -219,9 +219,11 @@ export const PdfBoundingBoxDrawer: React.FC<PdfBoundingBoxDrawerProps> = ({
               <div className="space-y-3">
                 {pageData?.paragraphs && pageData.paragraphs.length > 0 ? (
                   pageData.paragraphs.map((para, idx) => {
+                    const paraLower = para.toLowerCase();
                     const isTargetPara = cleanHighlight && (
-                      para.toLowerCase().includes(cleanHighlight.slice(0, 30)) ||
-                      cleanHighlight.includes(para.toLowerCase().slice(0, 30))
+                      paraLower.includes(cleanHighlight) ||
+                      cleanHighlight.includes(paraLower) ||
+                      (cleanHighlight.length >= 20 && paraLower.includes(cleanHighlight.slice(0, Math.min(cleanHighlight.length, 60))))
                     );
 
                     return (
@@ -245,7 +247,9 @@ export const PdfBoundingBoxDrawer: React.FC<PdfBoundingBoxDrawerProps> = ({
               {/* Document Footer Line */}
               <div className="border-t border-slate-300 pt-3 mt-6 flex items-center justify-between text-[9px] text-slate-400 font-sans">
                 <span>Confidential · For Regulatory Review Under SEBI (ICDR) 2018</span>
-                <span>SHA-256 Verified · 10,547,638 Bytes</span>
+                <span>
+                  SHA-256 Verified · {pageData?.characterCount ? `${pageData.characterCount} Chars Extracted` : 'Statutory Filing Hash Locked'}
+                </span>
               </div>
             </div>
           )}

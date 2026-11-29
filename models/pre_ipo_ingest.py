@@ -14,7 +14,11 @@ import json
 from typing import Dict, Any, List, Optional, Tuple, Union
 from dataclasses import dataclass
 from enum import Enum
-from models.runtime_config import get_gemini_api_key
+try:
+    from models.runtime_config import get_gemini_api_key
+except ImportError:
+    def get_gemini_api_key():
+        return os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")
 from models.pre_ipo_schema import (
     PreIPODealDossier,
     FinancialYearMetric,

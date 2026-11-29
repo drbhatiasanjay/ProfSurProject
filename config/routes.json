@@ -1,0 +1,87 @@
+{
+  "version": "1.0.0",
+  "description": "Authoritative multi-service routing topology across Local Development and GCP Cloud Run",
+  "routes": [
+    {
+      "prefix": "/api/pre-ipo/kg",
+      "description": "ProfSur Native FIBO Knowledge Graph Engine (25 Cypher queries, 84 lineages)",
+      "production": {
+        "target": "http://127.0.0.1:8000"
+      },
+      "local": {
+        "target": "http://127.0.0.1:8000",
+        "changeOrigin": true
+      }
+    },
+    {
+      "prefix": "/api/pre-ipo",
+      "description": "Yash224 Canonical Pre-IPO Backend (Statutory filings, NSE enrichment, valuation models)",
+      "production": {
+        "target": "http://127.0.0.1:8011"
+      },
+      "local": {
+        "target": "http://127.0.0.1:8011",
+        "changeOrigin": true
+      }
+    },
+    {
+      "prefix": "/api/v1/pre-ipo",
+      "description": "Yash224 Phase A-E Dual-Source Peer & Warranted Multiples Engine",
+      "production": {
+        "target": "http://127.0.0.1:8011"
+      },
+      "local": {
+        "target": "http://127.0.0.1:8011",
+        "changeOrigin": true
+      }
+    },
+    {
+      "prefix": "/api/v1/export",
+      "description": "Yash224 Phase D Formula-Driven Financial Model Export Engine",
+      "production": {
+        "target": "http://127.0.0.1:8011"
+      },
+      "local": {
+        "target": "http://127.0.0.1:8011",
+        "changeOrigin": true
+      }
+    },
+    {
+      "prefix": "/api",
+      "description": "ProfSur Core Financial Analytics API (FastAPI econometrics, CMIE database, auth)",
+      "production": {
+        "target": "http://127.0.0.1:8000"
+      },
+      "local": {
+        "target": "http://127.0.0.1:8000",
+        "changeOrigin": true
+      }
+    },
+    {
+      "prefix": "/pre-ipo",
+      "description": "Yash224 Pre-IPO Terminal UI (Candidate build / standalone React application)",
+      "production": {
+        "alias": "/var/www/pre-ipo/",
+        "index": "index.html",
+        "try_files": "$uri $uri/ /pre-ipo/index.html"
+      },
+      "local": {
+        "target": "http://127.0.0.1:5177",
+        "changeOrigin": true,
+        "rewrite_regex": "^/pre-ipo",
+        "rewrite_replacement": ""
+      }
+    },
+    {
+      "prefix": "/assets",
+      "description": "Pre-IPO bundled static asset chunks (scripts, styles, icons)",
+      "production": {
+        "handled_by": "alias /var/www/pre-ipo/assets/ or root"
+      },
+      "local": {
+        "target": "http://127.0.0.1:5177",
+        "changeOrigin": true
+      }
+    }
+  ]
+}

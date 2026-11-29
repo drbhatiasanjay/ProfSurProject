@@ -162,11 +162,11 @@ export const KnowledgeGraphCopilotBar: React.FC<KnowledgeGraphCopilotBarProps> =
           {loading ? (
             <>
               <div className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
-              <span>Traversing Graph...</span>
+              <span>Querying Copilot...</span>
             </>
           ) : (
             <>
-              <span>Execute Cypher</span>
+              <span>Query Copilot</span>
               <span>⚡</span>
             </>
           )}
@@ -189,6 +189,12 @@ export const KnowledgeGraphCopilotBar: React.FC<KnowledgeGraphCopilotBarProps> =
                 'bg-blue-500/20 text-blue-400 border border-blue-500/30'
               }`}>
                 {result.severity}
+              </span>
+              {/* F15 Fix: Transparent execution classification */}
+              <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/30">
+                {(result as any)?.is_template_retrieval || (result as any)?.execution_mode === 'PRE_COMPILED_TEMPLATE'
+                  ? 'Pre-Compiled Template Query'
+                  : 'Executed Cypher Traversal'}
               </span>
             </div>
 

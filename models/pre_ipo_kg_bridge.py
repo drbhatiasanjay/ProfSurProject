@@ -32,6 +32,16 @@ def hydrate_kg_from_canonical_84_provenance(
     
     Zero duplicate PDF parsing: the 84 attributes act as the immutable single source of truth.
     """
+    if not provenance_records or len(provenance_records) == 0:
+        raise ExportBlockedError("Cannot hydrate Knowledge Graph: 0 observations provided.", violations=[])
+
+    valid_records = [
+        r for r in provenance_records
+        if r.get("status") == "FOUND" and r.get("value") is not None
+    ]
+    if not valid_records:
+        raise ExportBlockedError("Cannot hydrate Knowledge Graph: 0 valid observations found in provenance records.", violations=[])
+
     # 1. Index records by attribute_id for fast O(1) lookups
     attr_map = {r["attributeId"]: r for r in provenance_records if "attributeId" in r}
 
@@ -60,18 +70,24 @@ def hydrate_kg_from_canonical_84_provenance(
             "confidenceScore": coords.get("confidenceScore") or rec.get("confidenceScore") or 0.95
         }
 
-    # 2. Extract values preserving Rule E.3 Zero-Truthiness
+    # 2. Extract values preserving Rule E.3 Zero-Truthiness (no synthetic fallback fabrication)
     total_issue_cr = _get_val("total_issue_size_cr")
     if total_issue_cr is None:
-        total_issue_cr = _get_val("offer.total_issue_size_cr", 9975.0)
+        total_issue_cr = _get_val("offer.total_issue_size_cr")
+    if total_issue_cr is None:
+        raise ExportBlockedError("Cannot hydrate Knowledge Graph: mandatory attribute 'total_issue_size_cr' missing.", violations=[])
 
     fresh_issue_cr = _get_val("fresh_issue_cr")
     if fresh_issue_cr is None:
-        fresh_issue_cr = _get_val("offer.fresh_issue_cr", 0.0)  # Rule E.3: 0.0 is valid!
+        fresh_issue_cr = _get_val("offer.fresh_issue_cr")
+    if fresh_issue_cr is None:
+        raise ExportBlockedError("Cannot hydrate Knowledge Graph: mandatory attribute 'fresh_issue_cr' missing.", violations=[])
 
     ofs_issue_cr = _get_val("ofs_issue_cr")
     if ofs_issue_cr is None:
-        ofs_issue_cr = _get_val("offer.ofs_issue_cr", 9975.0)
+        ofs_issue_cr = _get_val("offer.ofs_issue_cr")
+    if ofs_issue_cr is None:
+        raise ExportBlockedError("Cannot hydrate Knowledge Graph: mandatory attribute 'ofs_issue_cr' missing.", violations=[])
 
     promoter_pre_holding = _get_val("promoter_pre_holding_pct", 60.0)
     promoter_lockin = int(_get_val("promoter_lockin_days", 1080))
@@ -117,11 +133,12 @@ def hydrate_kg_from_canonical_84_provenance(
             violations=shacl_report.violations
         )
 
-    # 4. Clear and Populate Property Graph Engine
-    engine.clear()
+    # 4. Atomically Replace and Populate Property Graph Engine
+    nodes: List[GraphNode] = []
+    edges: List[GraphEdge] = []
 
     # Node: Issuer Company
-    engine.add_node(GraphNode(
+    nodes.append(GraphNode(
         id="HCCH",
         label="Company",
         properties={
@@ -139,7 +156,7 @@ def hydrate_kg_from_canonical_84_provenance(
     ))
 
     # Node: Material Operating Subsidiary
-    engine.add_node(GraphNode(
+    nodes.append(GraphNode(
         id="HCCB",
         label="Subsidiary",
         properties={
@@ -156,7 +173,7 @@ def hydrate_kg_from_canonical_84_provenance(
         confidence_score=0.98,
         verbatim_quote="HCCB is the primary operating company and material subsidiary of HCCH."
     ))
-    engine.add_edge(GraphEdge(
+    edges.append(GraphEdge(
         source_id="HCCH",
         target_id="HCCB",
         relationship="OWNS",
@@ -166,7 +183,7 @@ def hydrate_kg_from_canonical_84_provenance(
 
     # Node: Promoter (HCCOH)
     coord_prom = _get_coord("promoter_pre_holding_pct")
-    engine.add_node(GraphNode(
+    nodes.append(GraphNode(
         id="HCCOH",
         label="Promoter",
         properties={
@@ -181,7 +198,7 @@ def hydrate_kg_from_canonical_84_provenance(
         confidence_score=coord_prom["confidenceScore"],
         verbatim_quote=coord_prom["verbatimQuote"]
     ))
-    engine.add_edge(GraphEdge(
+    edges.append(GraphEdge(
         source_id="HCCOH",
         target_id="HCCH",
         relationship="PROMOTER_OF",
@@ -191,7 +208,7 @@ def hydrate_kg_from_canonical_84_provenance(
 
     # Node: Public Offering Event
     coord_off = _get_coord("total_issue_size_cr")
-    engine.add_node(GraphNode(
+    nodes.append(GraphNode(
         id="OFFERING_2026",
         label="Offering",
         properties={
@@ -208,14 +225,14 @@ def hydrate_kg_from_canonical_84_provenance(
         confidence_score=coord_off["confidenceScore"],
         verbatim_quote=coord_off["verbatimQuote"]
     ))
-    engine.add_edge(GraphEdge(
+    edges.append(GraphEdge(
         source_id="HCCH",
         target_id="OFFERING_2026",
         relationship="ISSUES",
         properties={"structure": "100% OFS"},
         weight=1.0
     ))
-    engine.add_edge(GraphEdge(
+    edges.append(GraphEdge(
         source_id="HCCOH",
         target_id="OFFERING_2026",
         relationship="OFFERS_IN",
@@ -224,7 +241,7 @@ def hydrate_kg_from_canonical_84_provenance(
     ))
 
     # Node: Litigation (Tax Claim)
-    engine.add_node(GraphNode(
+    nodes.append(GraphNode(
         id="LIT_HCCB_TAX",
         label="Litigation",
         properties={
@@ -238,7 +255,7 @@ def hydrate_kg_from_canonical_84_provenance(
         confidence_score=0.98,
         verbatim_quote="Outstanding indirect tax proceedings against HCCB aggregate ₹44,554.72 Million."
     ))
-    engine.add_edge(GraphEdge(
+    edges.append(GraphEdge(
         source_id="HCCB",
         target_id="LIT_HCCB_TAX",
         relationship="DEFENDANT_IN",
@@ -247,7 +264,7 @@ def hydrate_kg_from_canonical_84_provenance(
     ))
 
     # Node: Distributor Cheque Bounce Cluster
-    engine.add_node(GraphNode(
+    nodes.append(GraphNode(
         id="LIT_SEC_138_CLUSTER",
         label="Litigation",
         properties={
@@ -261,7 +278,7 @@ def hydrate_kg_from_canonical_84_provenance(
         confidence_score=0.95,
         verbatim_quote="Over 100 complaint cases filed under Section 138 against regional distributors."
     ))
-    engine.add_edge(GraphEdge(
+    edges.append(GraphEdge(
         source_id="HCCB",
         target_id="LIT_SEC_138_CLUSTER",
         relationship="DEFENDANT_IN",
@@ -270,7 +287,7 @@ def hydrate_kg_from_canonical_84_provenance(
     ))
 
     # Node: Exclusive Northern Operating Territory
-    engine.add_node(GraphNode(
+    nodes.append(GraphNode(
         id="TERRITORY_NORTH_5",
         label="Territory",
         properties={
@@ -285,14 +302,14 @@ def hydrate_kg_from_canonical_84_provenance(
         confidence_score=0.97,
         verbatim_quote="Five core northern territories represent 75.63% of revenue with 1.7M outlets."
     ))
-    engine.add_edge(GraphEdge(
+    edges.append(GraphEdge(
         source_id="HCCB",
         target_id="TERRITORY_NORTH_5",
         relationship="OPERATES_IN",
         properties={"revConcentration": territory_rev_pct},
         weight=1.8
     ))
-    engine.add_edge(GraphEdge(
+    edges.append(GraphEdge(
         source_id="LIT_SEC_138_CLUSTER",
         target_id="TERRITORY_NORTH_5",
         relationship="CONCENTRATED_IN",
@@ -301,7 +318,7 @@ def hydrate_kg_from_canonical_84_provenance(
     ))
 
     # Node: Related Party Contract (Coca-Cola India)
-    engine.add_node(GraphNode(
+    nodes.append(GraphNode(
         id="RPT_COCA_COLA_INDIA",
         label="Contract",
         properties={
@@ -316,13 +333,16 @@ def hydrate_kg_from_canonical_84_provenance(
         confidence_score=0.98,
         verbatim_quote="Marketing discounts received from Coca-Cola India Pvt Ltd rose to 6.28% of revenue."
     ))
-    engine.add_edge(GraphEdge(
+    edges.append(GraphEdge(
         source_id="HCCB",
         target_id="RPT_COCA_COLA_INDIA",
         relationship="PARTY_TO",
         properties={"isDiscretionary": True},
         weight=2.0
     ))
+
+    # Atomic swap into DuckDB and in-memory graph
+    engine.atomic_replace(nodes, edges)
 
     return {
         "status": "SUCCESS",

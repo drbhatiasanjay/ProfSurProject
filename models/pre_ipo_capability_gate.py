@@ -267,6 +267,15 @@ def assert_export_allowed(
                 from db import get_connection
                 db_conn = get_connection()
                 close_after = True
+            except ImportError:
+                try:
+                    from models.pre_ipo_database import get_db_connection
+                    db_conn = get_db_connection()
+                    close_after = True
+                except Exception as exc:
+                    raise ExportBlockedError(
+                        "Export blocked: persistence is unavailable; snapshot verification is required."
+                    ) from exc
             except Exception as exc:
                 raise ExportBlockedError(
                     "Export blocked: persistence is unavailable; snapshot verification is required."

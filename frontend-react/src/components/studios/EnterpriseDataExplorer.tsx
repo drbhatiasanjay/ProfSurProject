@@ -1,4 +1,9 @@
 import React, { useState, useEffect } from 'react';
+import { AnnualCompanyCharts } from '../charts/AnnualCompanyCharts';
+import { AnnualChartControls, ChartNotice } from '../shared/AnnualChartControls';
+import { useChartFilters } from '../shared/ChartFilterContext';
+import type { ChartTheme } from '../shared/ChartFilterContext';
+import type { AnnualObservation, CompanyOption } from '../shared/visualIntelligence';
 import {
   Search,
   Download,
@@ -20,6 +25,8 @@ import {
 } from 'lucide-react';
 
 interface ExplorerRow {
+  company_code: number;
+  vintage: string;
   company_name: string;
   nse_symbol: string;
   industry_group: string;
@@ -37,25 +44,30 @@ interface ExplorerRow {
 
 interface ExplorerSummary {
   count: number;
-  mean_leverage: number;
-  median_leverage: number;
-  std_leverage: number;
+  mean_leverage: number | null;
+  median_leverage: number | null;
+  std_leverage: number | null;
   nulls_leverage: number;
-  mean_profitability: number;
-  mean_tangibility: number;
+  mean_profitability: number | null;
+  mean_tangibility: number | null;
 }
 
 interface EnterpriseDataExplorerProps {
   activePanel: string;
   yearMin: number;
   yearMax: number;
+  theme: ChartTheme;
 }
 
 export const EnterpriseDataExplorer: React.FC<EnterpriseDataExplorerProps> = ({
   activePanel,
   yearMin,
   yearMax,
+  theme,
 }) => {
+  const { companyCode, setCompanyCode, ledgerPoint, setLedgerPoint } = useChartFilters();
+  const audit = ledgerPoint?.panel === activePanel && ledgerPoint.companyCode === companyCode &&
+    ledgerPoint.year >= yearMin && ledgerPoint.year <= yearMax ? ledgerPoint : null;
   const [rows, setRows] = useState<ExplorerRow[]>([]);
   const [summary, setSummary] = useState<ExplorerSummary | null>(null);
   const [totalRows, setTotalRows] = useState<number>(0);
@@ -65,8 +77,11 @@ export const EnterpriseDataExplorer: React.FC<EnterpriseDataExplorerProps> = ({
   const [sortBy, setSortBy] = useState<string>('year');
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc');
   const [search, setSearch] = useState<string>('');
-  const [selectedCompany, setSelectedCompany] = useState<string>('All Companies');
-  const [companyList, setCompanyList] = useState<string[]>([]);
+  const [companyList, setCompanyList] = useState<CompanyOption[]>([]);
+  const [ledgerResponse, setAnnualLedger] = useState<{ audit: typeof audit; row: AnnualObservation } | null>(null);
+  const annualLedger = ledgerResponse?.audit === audit ? ledgerResponse?.row : null;
+  const [effectiveDataset, setEffectiveDataset] = useState<string | null>(null);
+  const [requestError, setRequestError] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [showDictionary, setShowDictionary] = useState<boolean>(false);
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
@@ -88,54 +103,75 @@ export const EnterpriseDataExplorer: React.FC<EnterpriseDataExplorerProps> = ({
     cash_holdings: false,
   });
 
-  // Fetch company directory once
   useEffect(() => {
-    fetch('http://127.0.0.1:8000/api/cmie/companies')
-      .then((res) => res.json())
+    const controller = new AbortController();
+    fetch("/api/cmie/companies?panel=" + encodeURIComponent(activePanel), { signal: controller.signal })
+      .then((res) => {
+        if (!res.ok) throw new Error("Company list unavailable.");
+        return res.json();
+      })
       .then((data) => {
-        if (data && data.companies) {
-          const names = data.companies.map((c: { company_name: string }) => c.company_name);
-          setCompanyList(['All Companies', ...names]);
+        if (!controller.signal.aborted) {
+          setCompanyList(data.companies);
         }
       })
-      .catch((err) => console.error('Failed to fetch companies:', err));
-  }, []);
+      .catch((err) => {
+        if (!controller.signal.aborted) setRequestError(err.message);
+      });
+    return () => controller.abort();
+  }, [activePanel]);
 
-  // Fetch data explorer rows
   useEffect(() => {
+    const controller = new AbortController();
     setLoading(true);
-    const panelId = activePanel.toLowerCase().replace(/[^a-z0-9]/g, '_');
+    setRequestError(null);
+    setRows([]);
+    setSummary(null);
+    setEffectiveDataset(null);
+    setTotalRows(0);
+    setTotalPages(0);
+    setExpandedRowIndex(null);
+    setAnnualLedger(null);
     const params = new URLSearchParams({
-      panel: panelId,
+      panel: activePanel,
       year_min: String(yearMin),
       year_max: String(yearMax),
-      page: String(page),
+      page: String(audit ? 1 : page),
       page_size: String(pageSize),
       sort_by: sortBy,
       sort_order: sortOrder,
     });
 
-    if (selectedCompany && selectedCompany !== 'All Companies') {
-      params.append('company_name', selectedCompany);
-    }
-    if (search.trim()) {
+    if (companyCode !== null) params.set('company_code', String(companyCode));
+    if (audit) {
+      params.set('fiscal_year', String(audit.year));
+      params.set('row_vintage', audit.vintage);
+    } else if (search.trim()) {
       params.append('search', search.trim());
     }
 
-    fetch(`http://127.0.0.1:8000/api/cmie/data-explorer?${params.toString()}`)
-      .then((res) => res.json())
+    fetch("/api/cmie/data-explorer?" + params.toString(), { signal: controller.signal })
+      .then((res) => {
+        if (!res.ok) throw new Error("Could not load the selected dataset.");
+        return res.json();
+      })
       .then((data) => {
-        setRows(data.rows || []);
-        setSummary(data.summary || null);
-        setTotalRows(data.total_rows || 0);
-        setTotalPages(data.total_pages || 1);
-        setLoading(false);
+        if (controller.signal.aborted) return;
+        setRows(data.rows);
+        setAnnualLedger(audit && data.annual_ledger ? { audit, row: data.annual_ledger } : null);
+        setSummary(data.total_rows > 0 ? data.summary : null);
+        setTotalRows(data.total_rows);
+        setTotalPages(data.total_pages);
+        setEffectiveDataset(data.dataset.effective_id);
       })
       .catch((err) => {
-        console.error('Failed to load explorer data:', err);
-        setLoading(false);
+        if (!controller.signal.aborted) setRequestError(err.message);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
       });
-  }, [activePanel, yearMin, yearMax, page, pageSize, sortBy, sortOrder, selectedCompany, search]);
+    return () => controller.abort();
+  }, [activePanel, yearMin, yearMax, page, pageSize, sortBy, sortOrder, companyCode, audit, search]);
 
   const handleSort = (colKey: string) => {
     if (sortBy === colKey) {
@@ -148,14 +184,12 @@ export const EnterpriseDataExplorer: React.FC<EnterpriseDataExplorerProps> = ({
   };
 
   const exportCurrentCsv = () => {
-    let csv = Object.keys(visibleColumns)
-      .filter((k) => visibleColumns[k])
-      .join(',') + '\n';
+    if (loading || requestError || !effectiveDataset || rows.length === 0) return;
+    const exportColumns = ["company_code", "vintage", ...Object.keys(visibleColumns).filter((k) => visibleColumns[k])];
+    let csv = exportColumns.join(',') + '\n';
 
     rows.forEach((r) => {
-      const line = Object.keys(visibleColumns)
-        .filter((k) => visibleColumns[k])
-        .map((k) => {
+      const line = exportColumns.map((k) => {
           const val = (r as any)[k];
           if (typeof val === 'string') return `"${val.replace(/"/g, '""')}"`;
           return val !== null && val !== undefined ? val : '';
@@ -167,7 +201,7 @@ export const EnterpriseDataExplorer: React.FC<EnterpriseDataExplorerProps> = ({
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const link = document.createElement('a');
     link.href = URL.createObjectURL(blob);
-    link.download = `data_explorer_${activePanel}_p${page}.csv`;
+    link.download = `data_explorer_${effectiveDataset}_p${page}.csv`;
     link.click();
   };
 
@@ -183,7 +217,7 @@ export const EnterpriseDataExplorer: React.FC<EnterpriseDataExplorerProps> = ({
   return (
     <div className={`space-y-6 ${isFullscreen ? 'fixed inset-0 z-50 bg-[#060b13] p-6 overflow-y-auto' : ''}`}>
       {/* Studio Header Card */}
-      <div className="bg-[#0d1527] border border-cyan-500/20 rounded-2xl p-6 shadow-xl">
+      <div id="annual-ledger-start" className="scroll-mt-24 bg-[#0d1527] border border-cyan-500/20 rounded-2xl p-6 shadow-xl">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-white/10">
           <div>
             <span className="text-[11px] font-bold text-cyan-400 uppercase tracking-wider font-mono">
@@ -194,8 +228,9 @@ export const EnterpriseDataExplorer: React.FC<EnterpriseDataExplorerProps> = ({
               Enterprise Data Explorer
             </h2>
             <p className="text-xs text-slate-400 mt-1 max-w-2xl">
-              Inspect, sort, filter, and export the longitudinal panel dataset across 8,677 Indian enterprises. Respects active vintage ({activePanel}) and fiscal year boundaries ({yearMin}–{yearMax}).
+              Dataset {effectiveDataset ?? activePanel} · Fiscal years {yearMin}–{yearMax}
             </p>
+            {requestError && <p role="alert" className="text-rose-300">{requestError}</p>}
           </div>
           <div className="flex items-center gap-2">
             <span className="px-3 py-1 rounded-full bg-cyan-500/10 border border-cyan-500/30 text-cyan-300 text-xs font-bold font-mono">
@@ -220,6 +255,29 @@ export const EnterpriseDataExplorer: React.FC<EnterpriseDataExplorerProps> = ({
           </div>
         </div>
 
+        {audit && (
+          <section aria-label="Matching annual ledger row" className="mt-4 rounded-xl border border-cyan-700 bg-slate-950 p-4 text-xs text-slate-100">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h3 className="font-semibold">Matching annual ledger row · Company {audit.companyCode} · FY{audit.year} · {audit.vintage}</h3>
+              <button type="button" className="rounded border border-current px-2 py-1" onClick={() => setLedgerPoint(null)}>Clear point filter</button>
+            </div>
+            {annualLedger?.year === audit.year && annualLedger.vintage === audit.vintage && (
+              <>
+                <p className="mt-2 text-slate-300">{annualLedger.source_file}</p>
+                <dl className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  {Object.entries(annualLedger.values).map(([field, value]) => (
+                    <div key={field} className="min-w-0">
+                      <dt className="text-slate-300">{field}</dt>
+                      <dd className="break-all font-mono tabular-nums">{value ?? 'Unavailable'}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </>
+            )}
+            {!loading && !annualLedger && <p role="status" className="mt-2">The selected row is unavailable in this dataset.</p>}
+          </section>
+        )}
+
         {/* Filter Controls Row */}
         <div className="grid grid-cols-1 md:grid-cols-4 gap-3 mt-4 pt-2">
           {/* 1. Global Search */}
@@ -230,6 +288,7 @@ export const EnterpriseDataExplorer: React.FC<EnterpriseDataExplorerProps> = ({
               value={search}
               onChange={(e) => {
                 setSearch(e.target.value);
+                setLedgerPoint(null);
                 setPage(1);
               }}
               placeholder="Search enterprise, symbol, industry..."
@@ -241,16 +300,19 @@ export const EnterpriseDataExplorer: React.FC<EnterpriseDataExplorerProps> = ({
           <div className="relative">
             <Building className="w-4 h-4 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
             <select
-              value={selectedCompany}
+              aria-label="Filter ledger by company"
+              value={companyCode ?? ''}
               onChange={(e) => {
-                setSelectedCompany(e.target.value);
+                setCompanyCode(e.target.value === '' ? null : Number(e.target.value));
+                setLedgerPoint(null);
                 setPage(1);
               }}
               className="w-full bg-slate-950/80 border border-slate-700/80 rounded-lg pl-9 pr-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-cyan-400 truncate appearance-none"
             >
-              {companyList.map((c, i) => (
-                <option key={i} value={c}>
-                  {c}
+              <option value="">All Companies</option>
+              {companyList.map((c) => (
+                <option key={c.company_code} value={c.company_code}>
+                  {c.company_name}
                 </option>
               ))}
             </select>
@@ -298,7 +360,23 @@ export const EnterpriseDataExplorer: React.FC<EnterpriseDataExplorerProps> = ({
         </div>
 
         {/* Variable Dictionary Popover */}
-        {showDictionary && (
+      <div className="space-y-4">
+        <AnnualChartControls panel={activePanel} />
+        <AnnualCompanyCharts
+          panel={activePanel}
+          companyCode={companyCode}
+          yearMin={yearMin}
+          yearMax={yearMax}
+          theme={theme}
+          onLedgerPoint={(point) => {
+            setLedgerPoint(point);
+            setPage(1);
+            document.getElementById('annual-ledger-start')?.scrollIntoView({ block: 'start' });
+          }}
+        />
+        <ChartNotice title="Statement basis and reporting periods" detail="Annual source rows are available. Quarterly, consolidated and trailing-twelve-month comparisons need verified period and statement-basis records." />
+      </div>
+      {showDictionary && (
           <div className="mt-4 p-4 bg-slate-950/90 border border-cyan-500/30 rounded-xl text-xs space-y-2 animate-in fade-in duration-150">
             <div className="text-cyan-300 font-bold uppercase tracking-wider text-[11px]">
               Econometric Variable Definitions &amp; Methodology (CMIE Prowess SSOT)
@@ -370,31 +448,31 @@ export const EnterpriseDataExplorer: React.FC<EnterpriseDataExplorerProps> = ({
             <div className="bg-slate-950/60 p-2.5 rounded-lg border border-slate-800">
               <span className="text-[10px] text-slate-400 uppercase tracking-wider block">Mean Leverage</span>
               <span className="text-base font-bold text-indigo-300 font-mono mt-0.5 block">
-                {summary.mean_leverage}%
+                {summary.mean_leverage === null ? 'Unavailable' : summary.mean_leverage + '%'}
               </span>
             </div>
             <div className="bg-slate-950/60 p-2.5 rounded-lg border border-slate-800">
               <span className="text-[10px] text-slate-400 uppercase tracking-wider block">Median Leverage</span>
               <span className="text-base font-bold text-cyan-300 font-mono mt-0.5 block">
-                {summary.median_leverage}%
+                {summary.median_leverage === null ? 'Unavailable' : summary.median_leverage + '%'}
               </span>
             </div>
             <div className="bg-slate-950/60 p-2.5 rounded-lg border border-slate-800">
               <span className="text-[10px] text-slate-400 uppercase tracking-wider block">Std Deviation</span>
               <span className="text-base font-bold text-slate-300 font-mono mt-0.5 block">
-                {summary.std_leverage} pp
+                {summary.std_leverage === null ? 'Unavailable' : summary.std_leverage + ' pp'}
               </span>
             </div>
             <div className="bg-slate-950/60 p-2.5 rounded-lg border border-slate-800">
               <span className="text-[10px] text-slate-400 uppercase tracking-wider block">Mean ROA</span>
               <span className="text-base font-bold text-emerald-300 font-mono mt-0.5 block">
-                {summary.mean_profitability}%
+                {summary.mean_profitability === null ? 'Unavailable' : summary.mean_profitability + '%'}
               </span>
             </div>
             <div className="bg-slate-950/60 p-2.5 rounded-lg border border-slate-800">
               <span className="text-[10px] text-slate-400 uppercase tracking-wider block">Mean Tangibility</span>
               <span className="text-base font-bold text-amber-300 font-mono mt-0.5 block">
-                {summary.mean_tangibility}%
+                {summary.mean_tangibility === null ? 'Unavailable' : summary.mean_tangibility + '%'}
               </span>
             </div>
           </div>
@@ -513,7 +591,7 @@ export const EnterpriseDataExplorer: React.FC<EnterpriseDataExplorerProps> = ({
                       <div>Querying database rows...</div>
                     </td>
                   </tr>
-                ) : rows.length === 0 ? (
+                ) : requestError ? null : rows.length === 0 ? (
                   <tr>
                     <td colSpan={12} className="py-12 text-center text-slate-400">
                       No matching records found for active filters.
@@ -687,7 +765,8 @@ export const EnterpriseDataExplorer: React.FC<EnterpriseDataExplorerProps> = ({
                               <div className="flex md:flex-col items-center gap-2">
                                 <button
                                   onClick={() => {
-                                    setSelectedCompany(r.company_name);
+                                    setCompanyCode(r.company_code);
+                                    setLedgerPoint(null);
                                     setPage(1);
                                   }}
                                   className="px-3 py-1.5 rounded-lg bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/30 text-cyan-300 text-xs font-semibold whitespace-nowrap transition-all flex items-center gap-1.5"

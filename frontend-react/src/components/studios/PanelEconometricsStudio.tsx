@@ -142,7 +142,7 @@ export const PanelEconometricsStudio: React.FC<PanelEconometricsStudioProps> = (
     setError(null);
 
     const xParam = selectedX.join(',');
-    const url = `http://localhost:8000/api/cmie/panel-econometrics?panel=${encodeURIComponent(
+    const url = `/api/cmie/panel-econometrics?panel=${encodeURIComponent(
       activePanel
     )}&year_min=${yearMin}&year_max=${yearMax}&model_choice=${encodeURIComponent(
       modelChoice

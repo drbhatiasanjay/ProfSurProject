@@ -440,6 +440,7 @@ def get_workbench_data(
     model_type: str = "OLS",
     cov_type: str = "HC1",
     quantile: float = 0.5,
+    diagnostic_company_code: int | None = None,
 ) -> Dict[str, Any]:
     """Execute dynamic econometric workbench regressions, transforms, and VIF collinearity checks."""
     from models.workbench import fit_model, check_collinearity
@@ -487,6 +488,11 @@ def get_workbench_data(
 
     # Parse primary model coefficients
     parsed_coefs = _parse_coef_table(res.get("coef_table"))
+    residual_diagnostics = None
+    if diagnostic_company_code is not None:
+        from api.visual_intelligence import workbench_residual_diagnostics
+
+        residual_diagnostics = workbench_residual_diagnostics(df, res, diagnostic_company_code, panel)
 
     return {
         "panel": panel,
@@ -503,6 +509,8 @@ def get_workbench_data(
         "coefficients": parsed_coefs,
         "vif": vif_list,
         "comparison_models": comp_models,
+        "diagnostic_company_code": diagnostic_company_code,
+        "residual_diagnostics": residual_diagnostics,
         "available_numeric_vars": [c for c in ["leverage", "profitability", "tangibility", "tax", "log_size", "tax_shield", "dividend", "firm_size", "cash_flow_vol"] if c in df.columns],
         "findings": [
             f"**{model_type} Model** explaining **{dep_var}** across {int(res.get('n_obs', len(df))):,} observations achieves an R-squared of {round(float(res.get('r_squared', 0)), 4)}.",

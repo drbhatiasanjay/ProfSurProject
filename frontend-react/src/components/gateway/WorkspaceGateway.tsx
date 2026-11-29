@@ -1,6 +1,7 @@
 import React from 'react';
-import { Database, TrendingUp, ArrowRight, ExternalLink } from 'lucide-react';
+import { Database, TrendingUp, ArrowRight, ExternalLink, ShieldCheck, Network, Layers } from 'lucide-react';
 import { AuthUser } from '../../services/authService';
+import { useVersionTelemetry } from '../../services/versionService';
 
 interface WorkspaceGatewayProps {
   user: AuthUser;
@@ -13,6 +14,17 @@ export const WorkspaceGateway: React.FC<WorkspaceGatewayProps> = ({
   onSelectCMIE,
   onLogout,
 }) => {
+  const { telemetry } = useVersionTelemetry();
+
+  const formatDate = (isoString?: string) => {
+    if (!isoString) return '27-Nov-2026';
+    try {
+      const d = new Date(isoString);
+      return d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', timeZone: 'UTC' }) + ' ' + d.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'UTC' }) + ' UTC';
+    } catch {
+      return isoString;
+    }
+  };
   return (
     <div className="min-h-screen bg-[#060b13] pt-24 pb-12 px-4 relative overflow-hidden select-none">
       {/* Ambient background glows */}
@@ -36,9 +48,14 @@ export const WorkspaceGateway: React.FC<WorkspaceGatewayProps> = ({
           {/* Card A: CMIE Public Universe */}
           <div className="bg-slate-900/75 border border-white/10 hover:border-cyan-500/40 rounded-2xl p-6 flex flex-col justify-between transition-all group hover:shadow-xl hover:shadow-cyan-950/20">
             <div>
-              <span className="inline-block px-2.5 py-1 rounded-md bg-indigo-500/15 text-indigo-400 border border-indigo-500/30 text-[11px] font-bold tracking-wider uppercase mb-3">
-                OPTION A &middot; PUBLIC UNIVERSE
-              </span>
+              <div className="flex items-center justify-between gap-2 mb-3">
+                <span className="inline-block px-2.5 py-1 rounded-md bg-indigo-500/15 text-indigo-400 border border-indigo-500/30 text-[11px] font-bold tracking-wider uppercase">
+                  OPTION A &middot; PUBLIC UNIVERSE
+                </span>
+                <span className="px-2 py-0.5 rounded bg-indigo-950/80 border border-indigo-700/60 text-indigo-300 font-mono text-[10px] font-bold">
+                  {telemetry.modules.profsur.version} · {formatDate(telemetry.modules.profsur.released_at_utc)}
+                </span>
+              </div>
               <h3 className="text-xl font-bold text-white mb-2 flex items-center gap-2.5">
                 <Database className="w-5 h-5 text-indigo-400" />
                 CMIE Public Universe (8,600+ Firms)
@@ -64,6 +81,23 @@ export const WorkspaceGateway: React.FC<WorkspaceGatewayProps> = ({
                   <span>Machine Learning Forecasters &amp; Cluster Benchmarks</span>
                 </li>
               </ul>
+
+              {/* Card A Engine Integrity Telemetry */}
+              <div className="mt-4 pt-3 border-t border-indigo-500/20 bg-indigo-950/30 rounded-lg p-2.5 font-mono text-[10px] text-slate-300 space-y-1">
+                <div className="flex items-center justify-between">
+                  <span className="text-indigo-300 flex items-center gap-1">
+                    <ShieldCheck className="w-3 h-3 text-indigo-400" />
+                    CMIE Database Baseline:
+                  </span>
+                  <span className="text-slate-200 font-bold">{telemetry.modules.profsur.db_baseline.tables} Tables</span>
+                </div>
+                <div className="flex items-center justify-between text-slate-400">
+                  <span>Integrity SHA256:</span>
+                  <span className="text-indigo-300 font-bold" title={telemetry.modules.profsur.db_baseline.sha256}>
+                    {telemetry.modules.profsur.db_baseline.sha256.slice(0, 12)}...
+                  </span>
+                </div>
+              </div>
             </div>
 
             <button
@@ -78,15 +112,20 @@ export const WorkspaceGateway: React.FC<WorkspaceGatewayProps> = ({
           {/* Card B: Pre-IPO Cockpit */}
           <div className="bg-slate-900/75 border border-white/10 hover:border-emerald-500/40 rounded-2xl p-6 flex flex-col justify-between transition-all group hover:shadow-xl hover:shadow-emerald-950/20">
             <div>
-              <span className="inline-block px-2.5 py-1 rounded-md bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[11px] font-bold tracking-wider uppercase mb-3">
-                OPTION B &middot; PRE-IPO COCKPIT
-              </span>
+              <div className="flex items-center justify-between gap-2 mb-3">
+                <span className="inline-block px-2.5 py-1 rounded-md bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-[11px] font-bold tracking-wider uppercase">
+                  OPTION B &middot; PRE-IPO COCKPIT
+                </span>
+                <span className="px-2 py-0.5 rounded bg-emerald-950/80 border border-emerald-700/60 text-emerald-300 font-mono text-[10px] font-bold">
+                  {telemetry.modules.yash224.version} · {formatDate(telemetry.modules.yash224.released_at_utc)}
+                </span>
+              </div>
               <h3 className="text-xl font-bold text-white mb-2 flex items-center gap-2.5">
                 <TrendingUp className="w-5 h-5 text-emerald-400" />
                 Pre-IPO Terminal &amp; FIBO Knowledge Graph
               </h3>
               <p className="text-slate-300 text-xs leading-relaxed mb-4">
-                Standalone quantitative diligence &amp; Knowledge Graph platform evaluating prospective DRHP &amp; RHP filings (Port 5174 / 5173).
+                Standalone quantitative diligence and Knowledge Graph platform for prospective public offerings.
               </p>
               <ul className="space-y-2.5 text-xs text-slate-300">
                 <li className="flex items-start gap-2.5">
@@ -106,29 +145,58 @@ export const WorkspaceGateway: React.FC<WorkspaceGatewayProps> = ({
                   <span>Active Dossier Ingestion (HCCB, NTPC Green, Swiggy, Waaree)</span>
                 </li>
               </ul>
+
+              {/* Integrated FIBO Knowledge Graph Sub-Panel */}
+              <div className="mt-4 pt-3 border-t border-emerald-500/20 bg-[#0A101D] border border-cyan-500/30 rounded-lg p-2.5 font-mono text-[10px] space-y-1">
+                <div className="flex items-center justify-between text-cyan-300 font-bold">
+                  <span className="flex items-center gap-1">
+                    <Network className="w-3 h-3 text-cyan-400" />
+                    FIBO KG Engine: {telemetry.modules.kg.version}
+                  </span>
+                  <span className="text-[9px] px-1.5 py-0.2 rounded bg-cyan-950 text-cyan-300 border border-cyan-800">
+                    SEBI (RA) 2014
+                  </span>
+                </div>
+                <div className="flex items-center justify-between text-slate-400">
+                  <span>Lineages &amp; Cypher:</span>
+                  <span className="text-slate-200">
+                    {telemetry.modules.kg.formula_lineages} Lineages · {telemetry.modules.kg.cypher_queries} Queries
+                  </span>
+                </div>
+              </div>
             </div>
 
             <a
-              href="http://localhost:5174/"
+              href={import.meta.env.VITE_PRE_IPO_URL || '/pre-ipo/'}
               target="_blank"
               rel="noreferrer"
               className="mt-6 w-full py-2.5 bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-emerald-500/30 font-bold text-xs rounded-lg flex items-center justify-center gap-2 transition-all shadow-md group-hover:gap-3 cursor-pointer"
             >
-              <span>Launch Pre-IPO Terminal (localhost:5174)</span>
+              <span>Launch Pre-IPO Terminal</span>
               <ExternalLink className="w-4 h-4" />
             </a>
           </div>
         </div>
 
-        {/* Footer Session Note */}
-        <div className="mt-8 pt-4 border-t border-white/10 text-center text-xs text-slate-500">
-          Logged in as <strong className="text-slate-300">{user.name}</strong> ({user.role}) &middot;{' '}
-          <button
-            onClick={onLogout}
-            className="text-rose-400 hover:text-rose-300 font-semibold cursor-pointer underline underline-offset-2 ml-1"
-          >
-            Sign Out
-          </button>
+        {/* Footer Session & Unified Release Note */}
+        <div className="mt-8 pt-4 border-t border-white/10 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
+          <div>
+            Logged in as <strong className="text-slate-300">{user.name}</strong> ({user.role}) &middot;{' '}
+            <button
+              onClick={onLogout}
+              className="text-rose-400 hover:text-rose-300 font-semibold cursor-pointer underline underline-offset-2 ml-1"
+            >
+              Sign Out
+            </button>
+          </div>
+          <div className="font-mono text-[10px] text-slate-400 flex items-center gap-2">
+            <span className="px-1.5 py-0.5 rounded bg-slate-800 text-cyan-300 border border-slate-700">
+              {telemetry.bundle.release_id}
+            </span>
+            <span>rev {telemetry.modules.profsur.commit}</span>
+            <span>&middot;</span>
+            <span>{telemetry.bundle.region}</span>
+          </div>
         </div>
       </div>
     </div>

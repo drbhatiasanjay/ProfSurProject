@@ -1,15 +1,17 @@
 import React, { useState } from 'react';
-import { Sparkles, User, Lock, KeyRound } from 'lucide-react';
+import { Sparkles, User, Lock, KeyRound, Shield, Server } from 'lucide-react';
 import { AuthUser, login } from '../../services/authService';
+import { useVersionTelemetry } from '../../services/versionService';
 
 interface AuthCardProps {
   onLoginSuccess: (user: AuthUser, token: string) => void;
 }
 
 export const AuthCard: React.FC<AuthCardProps> = ({ onLoginSuccess }) => {
+  const { telemetry, isLive } = useVersionTelemetry();
   const [authTab, setAuthTab] = useState<'signin' | 'register'>('signin');
   const [username, setUsername] = useState('drbhatia');
-  const [password, setPassword] = useState('Pass@123');
+  const [password, setPassword] = useState('');
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [authError, setAuthError] = useState<string | null>(null);
@@ -168,25 +170,71 @@ export const AuthCard: React.FC<AuthCardProps> = ({ onLoginSuccess }) => {
         <div className="flex flex-wrap gap-1.5">
           <button
             type="button"
-            onClick={() => handleQuickFill('drbhatia', 'Pass@123')}
+            onClick={() => handleQuickFill('drbhatia', '')}
             className="px-2 py-0.5 rounded bg-slate-800/70 hover:bg-cyan-500/20 text-slate-300 hover:text-cyan-300 text-[11px] font-mono border border-slate-700/50 transition-all cursor-pointer"
           >
             drbhatia (Admin)
           </button>
           <button
             type="button"
-            onClick={() => handleQuickFill('skumar', 'Pass@123')}
+            onClick={() => handleQuickFill('skumar', '')}
             className="px-2 py-0.5 rounded bg-slate-800/70 hover:bg-cyan-500/20 text-slate-300 hover:text-cyan-300 text-[11px] font-mono border border-slate-700/50 transition-all cursor-pointer"
           >
             skumar (Researcher)
           </button>
           <button
             type="button"
-            onClick={() => handleQuickFill('profsurkumar', 'Pass@123')}
+            onClick={() => handleQuickFill('profsurkumar', '')}
             className="px-2 py-0.5 rounded bg-slate-800/70 hover:bg-cyan-500/20 text-slate-300 hover:text-cyan-300 text-[11px] font-mono border border-slate-700/50 transition-all cursor-pointer"
           >
-            profsurkumar (Admin)
+            profsurkumar (Researcher)
           </button>
+          <button
+            type="button"
+            onClick={() => handleQuickFill('sbhatia', '')}
+            className="px-2 py-0.5 rounded bg-slate-800/70 hover:bg-cyan-500/20 text-slate-300 hover:text-cyan-300 text-[11px] font-mono border border-slate-700/50 transition-all cursor-pointer"
+          >
+            sbhatia (Viewer)
+          </button>
+        </div>
+      </div>
+
+      {/* Multi-Module Release Telemetry Footer */}
+      <div className="mt-4 pt-3 border-t border-slate-800/80 bg-slate-950/50 rounded-xl p-2.5 border border-slate-800/60">
+        <div className="flex items-center justify-between gap-1 mb-2">
+          <div className="flex items-center gap-1.5 font-mono">
+            <span
+              className={`text-[9px] font-bold px-1.5 py-0.2 rounded border uppercase tracking-wider ${
+                telemetry.bundle.environment === 'production'
+                  ? 'bg-cyan-950/80 text-cyan-300 border-cyan-800'
+                  : 'bg-emerald-950/80 text-emerald-300 border-emerald-800'
+              }`}
+            >
+              {telemetry.bundle.environment === 'production' ? 'GCP Cloud Run' : 'Local Dev'}
+            </span>
+            <span className="text-[10px] text-slate-300 font-bold">
+              {telemetry.bundle.release_id}
+            </span>
+          </div>
+          <span className="text-[9px] text-slate-400 font-mono" title={`Built at ${telemetry.bundle.built_at_utc}`}>
+            rev {telemetry.modules.profsur.commit}
+          </span>
+        </div>
+
+        {/* Stacked Compact Rows */}
+        <div className="space-y-1 font-mono text-[10px]">
+          <div className="flex items-center justify-between text-slate-400">
+            <span className="text-slate-300 font-medium">ProfSur CMIE Engine</span>
+            <span className="text-indigo-400 font-bold">{telemetry.modules.profsur.version} · {telemetry.modules.profsur.db_baseline.tables}T</span>
+          </div>
+          <div className="flex items-center justify-between text-slate-400">
+            <span className="text-slate-300 font-medium">Pre-IPO Diligence</span>
+            <span className="text-emerald-400 font-bold">{telemetry.modules.yash224.version} · NSE Live</span>
+          </div>
+          <div className="flex items-center justify-between text-slate-400">
+            <span className="text-slate-300 font-medium">FIBO Knowledge Graph</span>
+            <span className="text-cyan-400 font-bold">{telemetry.modules.kg.version} · {telemetry.modules.kg.formula_lineages} Lineages</span>
+          </div>
         </div>
       </div>
     </div>

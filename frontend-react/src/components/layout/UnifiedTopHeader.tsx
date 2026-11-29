@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { LayoutGrid, Sun, Moon, LogOut, Clock, ChevronDown } from 'lucide-react';
 import { AuthUser } from '../../services/authService';
+import { useVersionTelemetry } from '../../services/versionService';
 
 export const DATASET_OPTIONS = [
   { id: 'bf2001-25_Sept26', label: 'bf2001-25_Sept26 (8,677 Firms)' },
@@ -29,6 +30,7 @@ export const UnifiedTopHeader: React.FC<UnifiedTopHeaderProps> = ({
   onSwitchWorkspace,
   onLogout,
 }) => {
+  const { telemetry } = useVersionTelemetry();
   const [utcTime, setUtcTime] = useState('');
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
 
@@ -109,6 +111,11 @@ export const UnifiedTopHeader: React.FC<UnifiedTopHeaderProps> = ({
         <div className="text-slate-500 font-mono hidden md:flex items-center gap-1 text-[11px]">
           <Clock className="w-3.5 h-3.5" />
           <span>{utcTime}</span>
+        </div>
+
+        <div className="font-mono hidden lg:flex items-center gap-1.5 text-[10px] px-2 py-0.5 rounded bg-indigo-950/70 border border-indigo-700/50 text-indigo-300">
+          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+          <span>PROFSUR {telemetry.modules.profsur.version}</span>
         </div>
 
         {/* Workspaces Switcher Button */}

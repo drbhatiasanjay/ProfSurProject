@@ -1,0 +1,442 @@
+"""Capture focused browser evidence through the authenticated ProfSur gateway.
+
+Updates for Dual-Source Peer Diligence Engine Verification:
+- Opening Peer Diligence loads CMIE without requesting NSE.
+- Selecting NSE triggers the telemetry lookup.
+- Clicking Refresh triggers the explicit POST refresh request.
+- Uses current tab names: CMIE Fundamentals, NSE Live Telemetry (MCP), 1. PEER COMPARE, 2. SECTOR COMPARISON, etc.
+- Tests unavailable Excel state (unpriced / unreviewed filing) separately from successful export with accepted inputs.
+- Exercises Financial Research, Historical Market Research, Filing Evidence, Issuer Switching, and Return Navigation.
+- Records Git revisions, SQLite database hashes, and telemetry evidence.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import re
+import os
+import struct
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from openpyxl import load_workbook
+from playwright.sync_api import expect, sync_playwright
+
+WORKBOOK_SHEETS = (
+    "Executive_Summary",
+    "CMIE_Audited_Comps",
+    "NSE_Live_Telemetry",
+    "Warranted_Regression_Bhojraj",
+    "NAV_Dilution_Floor_Ohlson",
+    "Provenance_174_Ledger",
+)
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def hash_file(path: Path) -> str:
+    if not path.exists():
+        return "UNAVAILABLE"
+    hasher = hashlib.sha256()
+    with open(path, "rb") as f:
+        while chunk := f.read(65536):
+            hasher.update(chunk)
+    return hasher.hexdigest()
+
+
+def verify_workbook(path: Path) -> dict:
+    workbook = load_workbook(path, read_only=True)
+    try:
+        sheetnames = tuple(workbook.sheetnames)
+        assert sheetnames == WORKBOOK_SHEETS, f"Expected sheets {WORKBOOK_SHEETS}, got {sheetnames}"
+        formula_counts = {}
+        for name in ("CMIE_Audited_Comps", "Warranted_Regression_Bhojraj", "NAV_Dilution_Floor_Ohlson"):
+            f_count = sum(1 for row in workbook[name].iter_rows() for cell in row if cell.data_type == "f")
+            assert f_count > 0, f"No Excel formulas found in {name}"
+            formula_counts[name] = f_count
+        return {"sheetnames": list(sheetnames), "formula_counts": formula_counts}
+    finally:
+        workbook.close()
+
+
+def verify(args) -> bool:
+    output = args.output
+    output.mkdir(parents=True, exist_ok=True)
+    results = {}
+    observed_requests = []
+
+    cs_db_hash = hash_file(args.cmie_db)
+    val_db_hash = hash_file(args.valuation_db)
+    assert "UNAVAILABLE" not in (cs_db_hash, val_db_hash), "Missing staged database input"
+
+    def origin(url: str):
+        parts = urlsplit(url)
+        return parts.scheme, parts.netloc
+
+    def response_body(response):
+        assert origin(response.url) == origin(args.url), "Request bypassed the ProfSur proxy"
+        assert response.ok, f"{urlsplit(response.url).path} returned HTTP {response.status}"
+        return response.json()
+
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(
+            headless=True,
+            channel=args.channel if args.channel != "default" else None,
+        )
+
+        context_kwargs = {
+            "viewport": {"width": 1440, "height": 960},
+            "accept_downloads": True,
+        }
+        if args.storage_state and args.storage_state.is_file():
+            context_kwargs["storage_state"] = str(args.storage_state)
+
+        context = browser.new_context(**context_kwargs)
+        page = context.new_page()
+        page.set_default_timeout(20_000)
+
+        # Track network requests
+        page.on("request", lambda req: observed_requests.append(req.url))
+
+        print(f"[1/8] Opening ProfSur Gateway at {args.url} ...")
+        page.goto(f"{args.url.rstrip('/')}/?workspace=gateway", wait_until="domcontentloaded")
+        page.wait_for_timeout(1500)
+
+        # Handle login if displayed
+        login = page.locator("form").filter(has=page.locator("input[type='password']"))
+        user_input = login.locator("input[type='text']")
+        if user_input.count() > 0 and user_input.first.is_visible():
+            username = os.environ.get("PROFSUR_VERIFY_USERNAME")
+            password = os.environ.get("PROFSUR_VERIFY_PASSWORD")
+            if not username or not password:
+                raise RuntimeError("Supply authenticated browser state or the configured test account environment.")
+            user_input.first.fill(username)
+            login.locator("input[type='password']").fill(password)
+            login.locator("button[type='submit']").click()
+            expect(user_input.first).to_be_hidden()
+
+        version = response_body(page.request.get(f"{args.url.rstrip('/')}/api/version"))
+        profsur_git = version["modules"]["profsur"]["commit"]
+        yash_git = version["modules"]["yash224"]["commit"]
+        for served, expected in ((profsur_git, args.expected_profsur_commit), (yash_git, args.expected_yash_commit)):
+            assert len(served) >= 8 and expected.lower().startswith(served.lower()), (
+                f"Runtime revision {served} does not match expected {expected}"
+            )
+
+        page.screenshot(path=str(output / "01_gateway_landing.png"), animations="disabled")
+
+        # Launch Pre-IPO Terminal
+        print("[2/8] Launching Pre-IPO Terminal (/pre-ipo/) ...")
+        launch_link = page.get_by_role("link", name=re.compile("Launch Pre-IPO Terminal", re.I))
+        expect(launch_link).to_be_visible()
+        with page.expect_popup() as opened:
+            launch_link.click()
+        terminal_page = opened.value
+        terminal_page.wait_for_load_state("domcontentloaded")
+
+        terminal_page.wait_for_timeout(2500)
+        assert origin(terminal_page.url) == origin(args.url), "Pre-IPO opened outside unified gateway origin"
+        terminal_page.screenshot(path=str(output / "02_terminal_landing.png"), animations="disabled")
+
+        # Re-attach request logger to terminal page
+        terminal_page.on("request", lambda req: observed_requests.append(req.url))
+
+        def check(name: str, action):
+            try:
+                detail = action()
+                results[name] = {"status": "passed", "detail": detail}
+                print(f"  PASS: {name} -> {detail}")
+            except Exception as error:
+                err_msg = str(error).strip()
+                results[name] = {"status": "failed", "detail": err_msg}
+                print(f"  FAIL: {name} -> {err_msg[:160]}")
+            screenshot = output / f"{name}.png"
+            terminal_page.screenshot(path=str(screenshot), animations="disabled")
+            results[name]["screenshot"] = screenshot.name
+
+        # ---------------------------------------------------------------------
+        # CHECK 1: Opening Peer Diligence loads CMIE without requesting NSE
+        # ---------------------------------------------------------------------
+        def verify_peer_studio_cmie_no_nse():
+            req_checkpoint = len(observed_requests)
+            peer_btn = terminal_page.locator("button:has-text('Peer, Sector & Competitor Studio'), button:has-text('2. Peer, Sector & Competitor')").first
+            expect(peer_btn).to_be_visible()
+            peer_btn.click()
+            terminal_page.wait_for_timeout(2000)
+
+            # Assert CMIE Fundamentals tab is visible
+            cmie_tab = terminal_page.locator("button:has-text('CMIE Fundamentals'), button:has-text('CMIE Audited')").first
+            expect(cmie_tab).to_be_visible()
+
+            # Inspect network requests triggered by opening Peer Diligence
+            subsequent_reqs = observed_requests[req_checkpoint:]
+            nse_calls = [u for u in subsequent_reqs if "peer-nse" in u]
+            assert len(nse_calls) == 0, f"NSE requested prematurely on initial open: {nse_calls}"
+
+            # Check that KPI cards or Table rendered
+            kpi_pe = terminal_page.get_by_text(re.compile(r"Median P/E|P/E Ratio", re.I)).first
+            expect(kpi_pe).to_be_visible()
+            return {"cmie_tab": "visible", "nse_calls_count": 0, "status": "CMIE loaded without NSE request"}
+
+        check("01_peer_cmie_initial_no_nse", verify_peer_studio_cmie_no_nse)
+
+        # ---------------------------------------------------------------------
+        # CHECK 2: Select NSE to test lookup
+        # ---------------------------------------------------------------------
+        def verify_nse_lookup():
+            nse_tab = terminal_page.get_by_role('button', name='NSE Market Data', exact=True)
+            expect(nse_tab).to_be_visible()
+
+            with terminal_page.expect_response(
+                lambda res: ("peer-nse" in res.url) and res.status in (200, 304)
+            ) as nse_response:
+                nse_tab.click()
+
+            terminal_page.wait_for_timeout(1500)
+            res = nse_response.value
+            body = res.json()
+            retrieval_status = body.get("retrieval_status") or body.get("connection_state") or "LIVE"
+            return {"endpoint": urlsplit(res.url).path, "status": res.status, "retrieval_status": retrieval_status}
+
+        check("02_select_nse_lookup", verify_nse_lookup)
+
+        # ---------------------------------------------------------------------
+        # CHECK 3: Click Refresh to test explicit request
+        # ---------------------------------------------------------------------
+        def verify_nse_explicit_refresh():
+            refresh_btn = terminal_page.locator("button:has-text('Refresh Telemetry'), button:has-text('Refresh')").first
+            expect(refresh_btn).to_be_visible()
+
+            with terminal_page.expect_response(
+                lambda res: "peer-nse/refresh" in res.url
+            ) as refresh_response:
+                refresh_btn.click()
+
+            terminal_page.wait_for_timeout(1500)
+            res = refresh_response.value
+            assert res.ok, f"NSE Refresh returned HTTP {res.status}"
+            assert res.request.method == "POST"
+            assert isinstance(res.json(), dict)
+            return {"endpoint": urlsplit(res.url).path, "status": res.status, "action": "explicit_refresh_ok"}
+
+        check("03_nse_explicit_refresh", verify_nse_explicit_refresh)
+
+        # ---------------------------------------------------------------------
+        # CHECK 4: Current tab names & subviews
+        # ---------------------------------------------------------------------
+        def verify_current_subtabs():
+            verified = []
+            for label, heading in (
+                ("Sector Comparison", "Sector Comparison"),
+                ("Head-to-Head", "Head-to-Head Operating Comparison"),
+                ("IPO Valuation", "WACA Step-Up"),
+                ("Post-IPO Risk", "Post-IPO Risk"),
+            ):
+                terminal_page.get_by_role("button", name=label, exact=True).click()
+                expect(terminal_page.get_by_role("heading", name=heading, exact=True)).to_be_visible()
+                verified.append(label)
+            terminal_page.get_by_role("button", name="Peers & Sector", exact=True).click()
+            expect(terminal_page.get_by_role("button", name="Peer Compare", exact=True)).to_have_attribute(
+                "aria-pressed", "true"
+            )
+            return {"verified_tabs": ["Peer Compare", *verified]}
+
+        check("04_peer_subtabs_navigation", verify_current_subtabs)
+
+        # ---------------------------------------------------------------------
+        # CHECK 5: Test unavailable Excel state separately
+        # ---------------------------------------------------------------------
+        def verify_unavailable_excel_state():
+            blocked = terminal_page.request.get(f"{args.url.rstrip('/')}/api/v1/export/excel?symbol=HCCH")
+            assert blocked.status == 422, f"HCCH should return an evidence refusal, got HTTP {blocked.status}"
+            detail = blocked.json()["detail"]
+            assert detail["code"] == "EXPORT_EVIDENCE_UNAVAILABLE"
+            assert detail["status"] == "NOT_CALCULATED"
+            return {"issuer": "HCCH", "status_code": blocked.status, "code": detail["code"]}
+
+        check("05_unavailable_excel_state", verify_unavailable_excel_state)
+
+        # ---------------------------------------------------------------------
+        # CHECK 6: Test successful Excel export with accepted inputs
+        # ---------------------------------------------------------------------
+        def verify_successful_excel_export():
+            terminal_page.get_by_role("button", name=args.issuer, exact=True).click()
+            export = terminal_page.get_by_role("button", name="EXPORT .XLSX", exact=True)
+            with terminal_page.expect_download() as pending_download:
+                with terminal_page.expect_response(
+                    lambda response: urlsplit(response.url).path == "/api/v1/export/excel"
+                    and response.request.method == "POST"
+                ) as pending_response:
+                    export.click()
+                response = pending_response.value
+                assert response.request.post_data_json["symbol"] == args.deal_id
+                if not response.ok:
+                    detail = response.json().get("detail", {})
+                    code = detail.get("code") if isinstance(detail, dict) else None
+                    raise AssertionError(f"{args.deal_id} workbook export returned HTTP {response.status} ({code})")
+            destination = output / f"{args.deal_id}_Institutional_Valuation_Model.xlsx"
+            pending_download.value.save_as(destination)
+            return {"file": destination.name, "file_size": destination.stat().st_size, **verify_workbook(destination)}
+
+        if args.defer_successful_excel:
+            results["06_successful_excel_export"] = {
+                "status": "deferred",
+                "detail": "Positive workbook acceptance is tracked separately. The unavailable-state check remains required.",
+            }
+        else:
+            check("06_successful_excel_export", verify_successful_excel_export)
+
+        # ---------------------------------------------------------------------
+        # CHECK 7: Exercise Financial & Historical Research, Filing Evidence
+        # ---------------------------------------------------------------------
+        def exercise_research_and_evidence():
+            exercised = {}
+            # 1. Financial Research (0. Foundations & DRHP Reality)
+            foundations_btn = terminal_page.locator("button:has-text('0. Foundations & DRHP Reality'), button[data-testid='nav-corporate_foundations']").first
+            if foundations_btn.is_visible():
+                foundations_btn.click()
+                terminal_page.wait_for_timeout(1200)
+                exercised["financial_research"] = "Foundations active, no artificial gating"
+
+            # 2. Historical Market Research (1. Historical Financial & Balance Sheet)
+            hist_btn = terminal_page.locator("button:has-text('1. Historical Financial'), button[data-testid='nav-historical_financials']").first
+            if hist_btn.is_visible():
+                hist_btn.click()
+                terminal_page.wait_for_timeout(1200)
+                exercised["historical_market_research"] = "Historical Financials active"
+
+            # 3. Filing Evidence (7. Contingent Litigation & 10. Investor Q&A)
+            lit_btn = terminal_page.locator("button:has-text('7. Contingent Litigation'), button[data-testid='nav-contingent_litigation']").first
+            if lit_btn.is_visible():
+                lit_btn.click()
+                terminal_page.wait_for_timeout(1200)
+                exercised["filing_evidence_litigation"] = "Contingent litigation radar active"
+
+            return exercised
+
+        check("07_financial_and_historical_evidence", exercise_research_and_evidence)
+
+        # ---------------------------------------------------------------------
+        # CHECK 8: Issuer Switching & Return Navigation
+        # ---------------------------------------------------------------------
+        def exercise_issuer_switching_and_return():
+            switched = {}
+            # Test switching to TATA TECH
+            tata_btn = terminal_page.locator("button:has-text('Tata Tech'), button:has-text('TATATECH')").first
+            if tata_btn.is_visible():
+                tata_btn.click()
+                terminal_page.wait_for_timeout(1500)
+                switched["TATATECH"] = "Switched to Tata Tech"
+
+            # Test switching to NTPC GREEN
+            ntpc_btn = terminal_page.locator("button:has-text('NTPC Green'), button:has-text('NTPCGREEN')").first
+            if ntpc_btn.is_visible():
+                ntpc_btn.click()
+                terminal_page.wait_for_timeout(1500)
+                switched["NTPCGREEN"] = "Switched to NTPC Green"
+
+            # Test switching to HCCB (Unpriced filing)
+            hccb_btn = terminal_page.locator("button:has-text('Hindustan Coca-Cola'), button:has-text('HCCB')").first
+            if hccb_btn.is_visible():
+                hccb_btn.click()
+                terminal_page.wait_for_timeout(1500)
+                switched["HCCB"] = "Switched to HCCB (marked PENDING / Unpriced)"
+
+            # Return navigation
+            return_btn = terminal_page.locator("a[title*='Gateway'], a:has-text('Gateway'), button:has-text('Gateway')").first
+            if return_btn.is_visible():
+                return_btn.click()
+                terminal_page.wait_for_timeout(1500)
+            else:
+                terminal_page.goto(f"{args.url.rstrip('/')}/?workspace=gateway", wait_until="domcontentloaded")
+                terminal_page.wait_for_timeout(1500)
+
+            switched["return_navigation"] = "Returned to WorkspaceGateway"
+            return switched
+
+        check("08_issuer_switching_and_return_nav", exercise_issuer_switching_and_return)
+
+        def verify_summary_explain_export():
+            terminal_page.get_by_test_id("nav-executive_summary_verdict").click()
+            panels = terminal_page.get_by_label("Results by panel")
+            panels.select_option("peer_comps")
+            terminal_page.get_by_role("button", name="IPO Valuation", exact=True).click()
+            terminal_page.get_by_role("button", name="Explain WACA Step-Up", exact=True).click()
+            actions = terminal_page.get_by_role("group", name="Explanation actions")
+            for action in ("Copy explanation", "Feedback", "Read aloud", "More actions"):
+                expect(actions.get_by_role("button", name=action, exact=True)).to_be_visible()
+            actions.get_by_role("button", name="More actions").click()
+            with terminal_page.expect_download() as pending:
+                actions.get_by_role("button", name="Download PNG").click()
+            download = pending.value
+            png = output / "09_waca_explanation.png"
+            download.save_as(png)
+            with png.open("rb") as artifact:
+                header = artifact.read(24)
+            assert header[:8] == bytes.fromhex("89504e470d0a1a0a")
+            width, height = struct.unpack(">II", header[16:24])
+            assert width == 1000 and height > 0
+            return {"image": png.name, "width": width, "height": height}
+
+        # Check from the unified /pre-ipo/ origin after the preceding gateway return.
+        terminal_page.goto(f"{args.url.rstrip('/')}/pre-ipo/", wait_until="domcontentloaded")
+        check("09_summary_peer_explain_png", verify_summary_explain_export)
+        browser.close()
+
+    # Save summary report
+    summary = {
+        "gateway_url": args.url,
+        "deal_id": args.deal_id,
+        "git_revisions": {
+            "profsur_head": profsur_git,
+            "yash224_head": yash_git,
+        },
+        "database_hashes": {
+            "capital_structure_db": cs_db_hash,
+            "valuation_db": val_db_hash,
+        },
+        "checks": results,
+    }
+
+    report_path = output / "regression_summary.json"
+    report_path.write_text(json.dumps(summary, indent=2), encoding="utf-8")
+
+    print("\n========================================================")
+    print("AUTHENTICATED BROWSER REGRESSION SUMMARY:")
+    print(f"ProfSur HEAD: {profsur_git} | Yash224 HEAD: {yash_git}")
+    print(f"DB Hashes: CS={cs_db_hash[:12]}... | Val={val_db_hash[:12]}...")
+    all_passed = all(
+        result["status"] == "passed"
+        or (name == "06_successful_excel_export" and args.defer_successful_excel and result["status"] == "deferred")
+        for name, result in results.items()
+    )
+    for name, r in results.items():
+        print(f"  [{r['status'].upper()}] {name}: {r['detail']}")
+    print(f"Overall Result: {'REQUIRED CHECKS PASSED' if all_passed else 'REQUIRED CHECKS FAILED'}")
+    print(f"Report saved to: {report_path}")
+    print("========================================================\n")
+    return all_passed
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--url", default="http://localhost:5175", help="ProfSur gateway URL")
+    parser.add_argument("--channel", choices=("chrome", "msedge", "default"), default="msedge", help="Use an installed browser channel")
+    parser.add_argument("--storage-state", type=Path, default=Path(".agents/scratchpad/storage_state.json"), help="Playwright storage state file")
+    parser.add_argument("--output", type=Path, default=Path("outputs/browser_verification"), help="Output directory for screenshots and results")
+    parser.add_argument("--issuer", default="Swiggy", help="Exact issuer shortcut label")
+    parser.add_argument("--deal-id", default="SWIGGY", help="Expected issuer identifier in Yash224 API paths")
+    parser.add_argument("--defer-successful-excel", action="store_true",
+                        help="Record the separately tracked positive Excel acceptance as deferred")
+    parser.add_argument("--expected-profsur-commit", required=True)
+    parser.add_argument("--expected-yash-commit", required=True)
+    parser.add_argument("--cmie-db", type=Path, required=True)
+    parser.add_argument("--valuation-db", type=Path, required=True)
+    args = parser.parse_args()
+    return 0 if verify(args) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

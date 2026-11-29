@@ -15,6 +15,13 @@ import {
   Zap,
 } from 'lucide-react';
 import { PlotlyChart } from '../shared/PlotlyChart';
+import { AnnualPeerCharts } from '../charts/AnnualPeerCharts';
+import { SerialDiagnosticCharts } from '../charts/SerialDiagnosticCharts';
+import { ChartNotice } from '../shared/AnnualChartControls';
+import { useChartFilters } from '../shared/ChartFilterContext';
+import type { ChartTheme } from '../shared/ChartFilterContext';
+import type { SerialDiagnostics } from '../shared/visualIntelligence';
+import { useRef } from 'react';
 import { ResultsInterpretationPanel } from '../shared/ResultsInterpretationPanel';
 import { CollapsibleInsightBox } from '../shared/CollapsibleInsightBox';
 
@@ -22,6 +29,7 @@ interface WorkbenchStudioProps {
   activePanel: string;
   yearMin: number;
   yearMax: number;
+  theme: ChartTheme;
 }
 
 interface CoefRow {
@@ -63,6 +71,8 @@ interface WorkbenchPayload {
   coefficients: CoefRow[];
   vif: VifRow[];
   comparison_models: ComparisonModel[];
+  diagnostic_company_code: number | null;
+  residual_diagnostics: SerialDiagnostics | null;
   available_numeric_vars: string[];
   findings: string[];
   actions: string[];
@@ -74,7 +84,10 @@ export const EconometricsWorkbenchStudio: React.FC<WorkbenchStudioProps> = ({
   activePanel,
   yearMin,
   yearMax,
+  theme,
 }) => {
+  const { companyCode } = useChartFilters();
+  const requestRef = useRef<AbortController | null>(null);
   const [depVar, setDepVar] = useState('leverage');
   const [selectedIvs, setSelectedIvs] = useState<string[]>(DEFAULT_IVS);
   const [modelType, setModelType] = useState<'OLS' | 'FE' | 'RE' | 'Quantile'>('OLS');
@@ -87,26 +100,34 @@ export const EconometricsWorkbenchStudio: React.FC<WorkbenchStudioProps> = ({
 
   // Fetch workbench estimation
   const fetchWorkbench = () => {
+    requestRef.current?.abort();
+    const controller = new AbortController();
+    requestRef.current = controller;
     setLoading(true);
     setError(null);
 
     const ivStr = selectedIvs.join(',');
-    const url = `http://localhost:8000/api/cmie/workbench?panel=${encodeURIComponent(
+    const url = `/api/cmie/workbench?panel=${encodeURIComponent(
       activePanel
     )}&year_min=${yearMin}&year_max=${yearMax}&dep_var=${encodeURIComponent(
       depVar
-    )}&indep_vars=${encodeURIComponent(ivStr)}&model_type=${modelType}&cov_type=${covType}&quantile=${quantile}`;
+    )}&indep_vars=${encodeURIComponent(ivStr)}&model_type=${modelType}&cov_type=${covType}&quantile=${quantile}${
+      companyCode === null ? '' : `&diagnostic_company_code=${companyCode}`
+    }`;
 
-    fetch(url)
+    fetch(url, { signal: controller.signal })
       .then((res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return res.json();
       })
-      .then((payload: WorkbenchPayload) => {
+      .then((payload: WorkbenchPayload | { error: string }) => {
+        if (controller.signal.aborted) return;
+        if ('error' in payload) throw new Error(payload.error);
         setData(payload);
         setLoading(false);
       })
       .catch((err) => {
+        if (controller.signal.aborted) return;
         console.error('Failed to load workbench estimation:', err);
         setError('Failed to compute econometric model in Statistical Workbench.');
         setLoading(false);
@@ -115,7 +136,8 @@ export const EconometricsWorkbenchStudio: React.FC<WorkbenchStudioProps> = ({
 
   useEffect(() => {
     fetchWorkbench();
-  }, [activePanel, yearMin, yearMax, modelType, covType]);
+    return () => requestRef.current?.abort();
+  }, [activePanel, yearMin, yearMax, modelType, covType, companyCode]);
 
   const toggleIv = (col: string) => {
     setSelectedIvs((prev) =>
@@ -177,6 +199,18 @@ export const EconometricsWorkbenchStudio: React.FC<WorkbenchStudioProps> = ({
 
   return (
     <div className="space-y-6 select-none pb-12">
+      <AnnualPeerCharts panel={activePanel} yearMin={yearMin} yearMax={yearMax} theme={theme} dispersionOnly />
+      {!loading && !error && companyCode !== null && data?.diagnostic_company_code === companyCode && (
+        data.residual_diagnostics ? (
+          <SerialDiagnosticCharts
+            key={`${activePanel}:${companyCode}:${data.model_type}:${data.dep_var}`}
+            diagnostics={data.residual_diagnostics}
+            series={`${data.model_type} residual (${data.dep_var})`}
+            theme={theme}
+            companyCode={companyCode}
+          />
+        ) : <ChartNotice title="Model residual diagnostics unavailable" detail="The selected company needs eight consecutive, nonconstant annual residuals from this model fit within one vintage." />
+      )}
       {/* ── Header ─────────────────────────────────────────────────────────── */}
       <div className="bg-[#0d1527] border border-cyan-500/20 rounded-2xl p-6 shadow-xl relative overflow-hidden">
         <div className="absolute top-0 right-0 w-96 h-48 bg-gradient-to-bl from-cyan-500/10 via-transparent to-transparent pointer-events-none" />

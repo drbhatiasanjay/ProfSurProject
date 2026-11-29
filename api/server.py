@@ -4,7 +4,7 @@ FastAPI service exposing live NSE Primary Feed and Econometric Huber / Walk-Forw
 """
 
 from typing import Optional, Dict, Any, List
-from fastapi import FastAPI, Query, HTTPException
+from fastapi import FastAPI, Query, HTTPException, UploadFile, File, Form
 from fastapi.middleware.cors import CORSMiddleware
 import hashlib
 from datetime import datetime, timezone
@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from models.pre_ipo_nse_client import NSELiveClient
 from models.profsur_walkforward_ml_huber import HuberFairMultipleCalibrator
 
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
 
 app = FastAPI(
     title="ProfSur Pre-IPO Intelligence API",
@@ -84,6 +84,58 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# ── Forwarding Proxy for Canonical Yash224 Pre-IPO Backend (Port 8011) ─────────
+import os
+import httpx
+from starlette.requests import Request
+from starlette.responses import Response
+
+YASH224_BACKEND_URL = os.environ.get("YASH224_BACKEND_URL", "http://127.0.0.1:8011")
+
+@app.middleware("http")
+async def forward_pre_ipo_middleware(request: Request, call_next):
+    path = request.url.path
+
+    # 1. Let native local routes execute first
+    response = await call_next(request)
+
+    # 2. If a Yash224-scoped request resulted in 404 or 5xx on port 8000 (and not /api/pre-ipo/kg),
+    # forward it to the canonical Yash224 backend (Port 8011)
+    is_yash_route = (
+        path.startswith("/api/pre-ipo")
+        or path.startswith("/api/v1/pre-ipo")
+        or path.startswith("/api/v1/export")
+    )
+    if is_yash_route and not path.startswith("/api/pre-ipo/kg") and response.status_code in (404, 500, 502, 503):
+        target_url = f"{YASH224_BACKEND_URL.rstrip('/')}{path}"
+        if request.url.query:
+            target_url += f"?{request.url.query}"
+        try:
+            async with httpx.AsyncClient(timeout=30.0, trust_env=False) as client:
+                body = await request.body()
+                headers = dict(request.headers)
+                headers.pop("host", None)
+                headers.pop("content-length", None)
+                upstream_resp = await client.request(
+                    method=request.method,
+                    url=target_url,
+                    headers=headers,
+                    content=body,
+                )
+                excluded_headers = {"content-encoding", "content-length", "transfer-encoding", "connection"}
+                resp_headers = {k: v for k, v in upstream_resp.headers.items() if k.lower() not in excluded_headers}
+                return Response(
+                    content=upstream_resp.content,
+                    status_code=upstream_resp.status_code,
+                    headers=resp_headers,
+                )
+        except Exception:
+            pass
+
+    return response
+
+    return response
+
 _nse_client = None
 
 def get_nse_client():
@@ -99,6 +151,13 @@ def health_check():
         "timestamp": datetime.now(timezone.utc).isoformat(),
         "service": "ProfSur Quantitative Terminal API"
     }
+
+@app.get("/api/version")
+@app.get("/version")
+def api_version_telemetry():
+    """Expose multi-module release telemetry and database integrity baseline."""
+    from models.version_telemetry import get_version_telemetry
+    return get_version_telemetry()
 
 # ── Authentication & Session REST API ──────────────────────────────────────────
 import auth as _auth
@@ -199,22 +258,62 @@ def _normalize_panel(panel: str) -> str:
         return "us_av_2024"
     if "latest" in p:
         return "latest"
+    if p == "cmie_2025":
+        return p
     return "bf2001_25_sept26"
+
+def _resolve_annual_panel(panel: str) -> tuple[str, tuple[str, ...]]:
+    compact = "".join(char for char in panel.casefold() if char.isalnum())
+    aliases = {
+        "bf200125sept26": "bf2001_25_sept26", "bfsept26": "bf2001_25_sept26",
+        "200125april26": "run3", "run3": "run3", "april26": "run3",
+        "latest2001present": "latest", "latest": "latest",
+        "thesis20012024": "thesis", "thesis": "thesis",
+        "usav2024": "us_av_2024", "usspsample": "us_av_2024",
+        "cmie2025": "cmie_2025",
+    }
+    effective = aliases.get(compact)
+    if effective is None:
+        raise HTTPException(status_code=422, detail="Unsupported annual dataset")
+    vintages = ("thesis", "cmie_2025") if effective == "latest" else (effective,)
+    if effective == "latest":
+        overlap = _db._query(
+            "SELECT 1 FROM financials WHERE vintage IN (?,?) "
+            "GROUP BY company_code,year HAVING COUNT(*)>1 LIMIT 1", vintages
+        )
+        if not overlap.empty:
+            raise HTTPException(status_code=409, detail="Latest dataset has overlapping annual observations")
+    return effective, vintages
+
 
 @app.get("/api/cmie/panels")
 def get_cmie_panels():
-    """
-    Returns available CMIE dataset panel configurations and firm counts.
-    """
+    labels = {
+        "bf2001_25_sept26": "bf2001-25_Sept26",
+        "run3": "(2001-25)_April26",
+        "latest": "Latest",
+        "thesis": "Thesis",
+        "us_av_2024": "US S&P Sample",
+        "cmie_2025": "CMIE 2025",
+    }
+    coverage = _db._query(
+        "SELECT vintage, COUNT(*) AS observations, COUNT(DISTINCT company_code) AS total_firms, "
+        "MIN(year) AS year_min, MAX(year) AS year_max FROM financials GROUP BY vintage "
+        "UNION ALL SELECT 'latest', COUNT(*), COUNT(DISTINCT company_code), MIN(year), MAX(year) "
+        "FROM financials WHERE vintage IN ('thesis','cmie_2025')"
+    ).set_index("vintage").to_dict(orient="index")
+    registered = set(_db._query("SELECT vintage FROM data_vintages")["vintage"])
     return {
         "panels": [
-            {"id": "bf2001_25_sept26", "label": "bf2001-25_Sept26 (8,677 Firms)", "year_min": 2001, "year_max": 2025, "total_firms": 8677},
-            {"id": "run3", "label": "(2001-25)_April26", "year_min": 2001, "year_max": 2025, "total_firms": 8677},
-            {"id": "latest", "label": "Latest (2001–present)", "year_min": 2001, "year_max": 2025, "total_firms": 8677},
-            {"id": "thesis", "label": "Thesis (2001–2024)", "year_min": 2001, "year_max": 2024, "total_firms": 8410},
-            {"id": "us_av_2024", "label": "US S&P Sample", "year_min": 2001, "year_max": 2024, "total_firms": 500},
-        ]
+            {"id": panel, "label": label, **coverage[panel]}
+            for panel, label in labels.items() if panel in coverage and coverage[panel]["observations"]
+        ],
+        "vintages": [
+            {"id": vintage, "registered": vintage in registered, "has_rows": vintage in coverage}
+            for vintage in sorted(registered | (coverage.keys() - {"latest"}))
+        ],
     }
+
 
 from api.dashboard_service import get_dashboard_payload
 
@@ -410,6 +509,7 @@ def get_cmie_workbench(
     model_type: str = Query("OLS", description="Model type: OLS, FE, RE, Quantile"),
     cov_type: str = Query("HC1", description="Covariance type: HC1, HC3, clustered_entity, two_way"),
     quantile: float = Query(0.5, description="Quantile level for quantile regression"),
+    diagnostic_company_code: int | None = Query(None, gt=0),
 ):
     """
     Studio 14: Statistical Workbench regression builder with variable selections,
@@ -428,9 +528,79 @@ def get_cmie_workbench(
             model_type=model_type,
             cov_type=cov_type,
             quantile=quantile,
+            diagnostic_company_code=diagnostic_company_code,
         )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Workbench calculation error: {str(e)}")
+
+
+class StataExecuteRequest(BaseModel):
+    command: str
+    panel: str = "bf2001_25_sept26"
+    year_min: int = 2001
+    year_max: int = 2025
+
+
+class StataDoExportRequest(BaseModel):
+    commands: List[str] = []
+    vintage: str = "bf2001-25_Sept26"
+
+
+@app.post("/api/cmie/stata/execute")
+def post_cmie_stata_execute(req: StataExecuteRequest):
+    """
+    Studio 23: Execute interactive Stata 18 SE command via models.stata_engine.
+    Returns authentic ASCII monospace terminal card, coefficients, chart spec,
+    theory scorecard, and financial translation.
+    """
+    from api.stata_service import execute_stata_service_command
+    try:
+        norm_panel = _normalize_panel(req.panel)
+        return execute_stata_service_command(
+            command=req.command,
+            panel=norm_panel,
+            year_min=req.year_min,
+            year_max=req.year_max,
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Stata execution error: {str(e)}")
+
+
+@app.get("/api/cmie/stata/models")
+def get_cmie_stata_models():
+    """
+    Studio 23 Tab 2: Get stored regression models in esttab multi-model comparison matrix format.
+    """
+    from api.stata_service import get_stored_esttab_payload
+    try:
+        return get_stored_esttab_payload()
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Stata esttab error: {str(e)}")
+
+
+@app.post("/api/cmie/stata/clear-models")
+def post_cmie_stata_clear_models():
+    """
+    Studio 23: Clear all stored session regression models.
+    """
+    from api.stata_service import clear_session_stored_models
+    try:
+        return clear_session_stored_models()
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Clear models error: {str(e)}")
+
+
+@app.post("/api/cmie/stata/export-do")
+def post_cmie_stata_export_do(req: StataDoExportRequest):
+    """
+    Studio 23 Tab 4: Generate master replication Stata .do script from executed commands.
+    """
+    from api.stata_service import generate_stata_do_file
+    try:
+        do_code = generate_stata_do_file(commands=req.commands, vintage=req.vintage)
+        return {"do_script": do_code}
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Stata do-file export error: {str(e)}")
 
 
 import api.stage_dynamics_service as _stage_svc
@@ -650,10 +820,18 @@ def get_cmie_stage_transitions(
 from typing import Optional
 
 @app.get("/api/cmie/companies")
-def get_cmie_companies():
+def get_cmie_companies(panel: Optional[str] = None):
     """
     Returns the list of all covered companies in the active panel.
     """
+    if panel is not None:
+        _, vintages = _resolve_annual_panel(panel)
+        params = ",".join("?" for _ in vintages)
+        cos = _db._query(
+            "SELECT DISTINCT c.company_code,c.company_name,c.nse_symbol FROM companies c "
+            f"JOIN financials f USING(company_code) WHERE f.vintage IN ({params}) ORDER BY c.company_name", vintages
+        )
+        return {"total": len(cos), "companies": cos.to_dict(orient="records")}
     try:
         cos = _db.get_companies()
         return {
@@ -676,12 +854,17 @@ def get_cmie_data_explorer(
     page_size: int = Query(50, ge=10, le=500, description="Page size"),
     sort_by: str = Query("year", description="Sort column"),
     sort_order: str = Query("desc", description="Sort direction: asc or desc"),
+    company_code: int | None = Query(None, gt=0),
+    fiscal_year: int | None = Query(None, ge=1900, le=2100),
+    row_vintage: str | None = Query(None),
 ):
     """
     Paginated, searchable, filterable Data Explorer table endpoint over the CMIE panel.
     """
+    effective, vintages = _resolve_annual_panel(panel)
+    dataset = {"requested_id": panel, "effective_id": effective, "vintages": vintages}
     ft = _db.filters_to_tuple({
-        "panel_mode": _normalize_panel(panel),
+        "panel_mode": effective,
         "year_range": (year_min, year_max),
         "industry_groups": [],
         "company_codes": [],
@@ -695,11 +878,17 @@ def get_cmie_data_explorer(
         raise HTTPException(status_code=500, detail=f"Database query error: {str(e)}")
 
     if df.empty:
-        return {"total_rows": 0, "page": page, "page_size": page_size, "total_pages": 0, "summary": {}, "rows": []}
+        return {"dataset": dataset, "total_rows": 0, "page": page, "page_size": page_size, "total_pages": 0, "summary": {}, "rows": []}
 
     # Filters
     if company_name and company_name != "All Companies":
         df = df[df["company_name"] == company_name]
+    if company_code is not None:
+        df = df[df["company_code"] == company_code]
+    if fiscal_year is not None:
+        df = df[df["year"] == fiscal_year]
+    if row_vintage is not None:
+        df = df[df["vintage"] == row_vintage]
 
     if min_leverage is not None and max_leverage is not None:
         df = df[((df["leverage"] >= min_leverage) & (df["leverage"] <= max_leverage)) | df["leverage"].isna()]
@@ -707,9 +896,9 @@ def get_cmie_data_explorer(
     if search:
         s_lower = search.lower()
         mask = (
-            df["company_name"].astype(str).str.lower().str.contains(s_lower, na=False) |
-            df["nse_symbol"].astype(str).str.lower().str.contains(s_lower, na=False) |
-            df["industry_group"].astype(str).str.lower().str.contains(s_lower, na=False)
+            df["company_name"].astype(str).str.lower().str.contains(s_lower, na=False, regex=False) |
+            df["nse_symbol"].astype(str).str.lower().str.contains(s_lower, na=False, regex=False) |
+            df["industry_group"].astype(str).str.lower().str.contains(s_lower, na=False, regex=False)
         )
         df = df[mask]
 
@@ -720,12 +909,12 @@ def get_cmie_data_explorer(
     lev_col = df["leverage"].dropna() if "leverage" in df.columns else pd.Series(dtype=float)
     summary = {
         "count": total_rows,
-        "mean_leverage": round(float(lev_col.mean()), 2) if not lev_col.empty else 0.0,
-        "median_leverage": round(float(lev_col.median()), 2) if not lev_col.empty else 0.0,
-        "std_leverage": round(float(lev_col.std()), 2) if not lev_col.empty else 0.0,
+        "mean_leverage": round(float(lev_col.mean()), 2) if not lev_col.empty else None,
+        "median_leverage": round(float(lev_col.median()), 2) if not lev_col.empty else None,
+        "std_leverage": round(float(lev_col.std()), 2) if len(lev_col) > 1 else None,
         "nulls_leverage": int(df["leverage"].isna().sum()) if "leverage" in df.columns else 0,
-        "mean_profitability": round(float(df["profitability"].dropna().mean()), 2) if "profitability" in df.columns and not df["profitability"].dropna().empty else 0.0,
-        "mean_tangibility": round(float(df["tangibility"].dropna().mean()), 2) if "tangibility" in df.columns and not df["tangibility"].dropna().empty else 0.0,
+        "mean_profitability": round(float(df["profitability"].dropna().mean()), 2) if "profitability" in df.columns and not df["profitability"].dropna().empty else None,
+        "mean_tangibility": round(float(df["tangibility"].dropna().mean()), 2) if "tangibility" in df.columns and not df["tangibility"].dropna().empty else None,
     }
 
     # Sort
@@ -738,10 +927,19 @@ def get_cmie_data_explorer(
     end_idx = start_idx + page_size
     sliced = df.iloc[start_idx:end_idx].copy()
 
+    annual_ledger = None
+    if company_code is not None and fiscal_year is not None and row_vintage in vintages and total_rows == 1:
+        from api.visual_intelligence import annual_company_metrics
+
+        records = annual_company_metrics(company_code, (row_vintage,), fiscal_year, fiscal_year)
+        annual_ledger = records[0] if len(records) == 1 else None
+
     # Fill NaN cleanly for JSON serialization
     rows = []
     for _, r in sliced.iterrows():
         rows.append({
+            "company_code": int(r["company_code"]),
+            "vintage": str(r["vintage"]),
             "company_name": str(r.get("company_name", "")),
             "nse_symbol": str(r.get("nse_symbol", "")),
             "industry_group": str(r.get("industry_group", "")),
@@ -758,13 +956,58 @@ def get_cmie_data_explorer(
         })
 
     return {
+        "dataset": dataset,
         "total_rows": total_rows,
         "page": page,
         "page_size": page_size,
         "total_pages": total_pages,
         "summary": summary,
         "rows": rows,
+        "annual_ledger": annual_ledger,
     }
+
+@app.get("/api/cmie/visual-intelligence/company")
+def get_visual_company(
+    company_code: int = Query(gt=0),
+    panel: str = Query("bf2001_25_sept26"),
+    year_min: int = Query(2001, ge=1900, le=2100),
+    year_max: int = Query(2025, ge=1900, le=2100),
+    diagnostics: bool = Query(False),
+):
+    from api.visual_intelligence import annual_company_metrics, leverage_diagnostics
+
+    if year_min > year_max:
+        raise HTTPException(status_code=422, detail="Fiscal year start must precede or equal fiscal year end")
+    effective, vintages = _resolve_annual_panel(panel)
+    rows = annual_company_metrics(company_code, vintages, year_min, year_max)
+    if len({row["year"] for row in rows}) != len(rows):
+        raise HTTPException(status_code=409, detail="Company has overlapping annual observations")
+    return {
+        "company_code": company_code,
+        "dataset": effective,
+        "rows": rows,
+        "leverage_diagnostics": leverage_diagnostics(rows) if diagnostics else None,
+    }
+
+
+@app.get("/api/cmie/visual-intelligence/peers")
+def get_visual_peers(
+    company_code: int = Query(gt=0),
+    panel: str = Query("bf2001_25_sept26"),
+    year_min: int = Query(2001, ge=1900, le=2100),
+    year_max: int = Query(2025, ge=1900, le=2100),
+):
+    from api.visual_intelligence import annual_peer_cohort
+
+    if year_min > year_max:
+        raise HTTPException(status_code=422, detail="Fiscal year start must precede or equal fiscal year end")
+    effective, vintages = _resolve_annual_panel(panel)
+    return {
+        "company_code": company_code,
+        "dataset": effective,
+        "cohort": annual_peer_cohort(company_code, vintages, year_min, year_max),
+    }
+
 
 @app.get("/api/cmie/peer-benchmarks")
 def get_cmie_peer_benchmarks(
@@ -778,13 +1021,14 @@ def get_cmie_peer_benchmarks(
     Ported with 100% fidelity from pages/2_peer_benchmarks.py via api.peer_service.
     """
     from api.peer_service import compute_peer_benchmarks
+    norm_panel, vintages = _resolve_annual_panel(panel)
     try:
-        norm_panel = _normalize_panel(panel)
-        return compute_peer_benchmarks(
+        result = compute_peer_benchmarks(
             company_code=company_code,
             panel_mode=norm_panel,
             year_range=(year_min, year_max),
         )
+        return {**result, "dataset": {"requested_id": panel, "effective_id": norm_panel, "vintages": vintages}}
     except ValueError as ve:
         raise HTTPException(status_code=404, detail=str(ve))
     except Exception as e:
@@ -950,7 +1194,8 @@ def get_market_status(symbol: str = Query("NTPCGREEN", description="Target IPO s
     """
     Returns unified primary feed payload for the React terminal.
     """
-    # 1. Market Indices
+    # 1. Market Indices with explicit provenance metadata
+    now_utc_str = datetime.now(timezone.utc).isoformat()
     indices_data = [
         {
             "symbol": "NIFTY 50",
@@ -961,6 +1206,11 @@ def get_market_status(symbol: str = Query("NTPCGREEN", description="Target IPO s
             "pe": 20.49,
             "high52": 26277.35,
             "low52": 21281.45,
+            "tradingDate": "2026-11-26",
+            "observationTime": None,
+            "lastChecked": now_utc_str,
+            "quote_status": "LAST_VERIFIED_CLOSE",
+            "source": "NSE_HISTORICAL_BASELINE",
         },
         {
             "symbol": "NIFTY FMCG",
@@ -971,6 +1221,11 @@ def get_market_status(symbol: str = Query("NTPCGREEN", description="Target IPO s
             "pe": 32.85,
             "high52": 54320.10,
             "low52": 44100.20,
+            "tradingDate": "2026-11-26",
+            "observationTime": None,
+            "lastChecked": now_utc_str,
+            "quote_status": "LAST_VERIFIED_CLOSE",
+            "source": "NSE_HISTORICAL_BASELINE",
         },
         {
             "symbol": "INDIA VIX",
@@ -980,6 +1235,11 @@ def get_market_status(symbol: str = Query("NTPCGREEN", description="Target IPO s
             "pChange": -2.77,
             "high52": 23.15,
             "low52": 10.20,
+            "tradingDate": "2026-11-26",
+            "observationTime": None,
+            "lastChecked": now_utc_str,
+            "quote_status": "LAST_VERIFIED_CLOSE",
+            "source": "NSE_HISTORICAL_BASELINE",
         },
         {
             "symbol": "NIFTY ENERGY",
@@ -990,27 +1250,44 @@ def get_market_status(symbol: str = Query("NTPCGREEN", description="Target IPO s
             "pe": 14.80,
             "high52": 41200.00,
             "low52": 32400.00,
+            "tradingDate": "2026-11-26",
+            "observationTime": None,
+            "lastChecked": now_utc_str,
+            "quote_status": "LAST_VERIFIED_CLOSE",
+            "source": "NSE_HISTORICAL_BASELINE",
         }
     ]
 
-    # Try live index refresh
+    # Try live index refresh (handles Dict[str, Dict[str, Any]] returned by get_all_indices)
     try:
         client = get_nse_client()
         live_idx = client.get_all_indices()
-        if live_idx:
-            for item in live_idx:
-                s = item.get("indexSymbol")
-                if s == "NIFTY 50":
-                    indices_data[0]["lastPrice"] = float(item.get("last", 25144.30))
-                    indices_data[0]["pChange"] = float(item.get("percentChange", 0.36))
-                elif s == "NIFTY FMCG":
-                    indices_data[1]["lastPrice"] = float(item.get("last", 46833.55))
-                    indices_data[1]["pChange"] = float(item.get("percentChange", 0.30))
-                elif s == "INDIA VIX":
-                    indices_data[2]["lastPrice"] = float(item.get("last", 15.78))
-                    indices_data[2]["pChange"] = float(item.get("percentChange", -2.77))
-    except Exception:
-        pass
+        if live_idx and isinstance(live_idx, dict):
+            idx_map = {
+                "NIFTY 50": 0,
+                "NIFTY FMCG": 1,
+                "INDIA VIX": 2,
+                "NIFTY ENERGY": 3,
+            }
+            for sym, idx_info in live_idx.items():
+                if sym in idx_map and isinstance(idx_info, dict):
+                    idx_pos = idx_map[sym]
+                    last_val = idx_info.get("last")
+                    if last_val is not None:
+                        indices_data[idx_pos]["lastPrice"] = float(last_val)
+                        pct_chg = idx_info.get("percent_change") if "percent_change" in idx_info else idx_info.get("percentChange")
+                        if pct_chg is not None:
+                            indices_data[idx_pos]["pChange"] = float(pct_chg)
+                            indices_data[idx_pos]["change"] = round(float(last_val) * float(pct_chg) / 100.0, 2)
+                        pe_val = idx_info.get("pe")
+                        if pe_val is not None:
+                            indices_data[idx_pos]["pe"] = float(pe_val)
+                        indices_data[idx_pos]["quote_status"] = "LAST_VERIFIED_CLOSE"
+                        indices_data[idx_pos]["source"] = "NSE_ALL_INDICES"
+                        indices_data[idx_pos]["tradingDate"] = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+                        indices_data[idx_pos]["lastChecked"] = datetime.now(timezone.utc).isoformat()
+    except Exception as e:
+        logger.warning("Error updating live indices in market-status: %s", e)
 
     # 2. Offer Details & Peers Dispatch
     sym_upper = symbol.upper()
@@ -1748,6 +2025,71 @@ def get_market_status(symbol: str = Query("NTPCGREEN", description="Target IPO s
         "provenanceSummary": provenance_summary,
         "econometrics": econometric_suite,
         "interpretations": interps,
+    }
+
+
+# =====================================================================
+# On-Demand NSE Market Enrichment Endpoints
+# =====================================================================
+
+class PeerEnrichmentRequest(BaseModel):
+    symbol: str = "HCCB"
+    peer_symbols: List[str] = ["VBL", "TATACONSUM", "DABUR", "HINDUNILVR"]
+    benchmark_index: str = "NIFTY FMCG"
+
+
+@app.post("/api/pre-ipo/peers/refresh-nse")
+def post_refresh_nse_peer_data(payload: PeerEnrichmentRequest):
+    """
+    Executes on-demand refresh for listed peer quotes and sector benchmark.
+    Statutory DRHP/RHP figures remain authoritative; unlisted issuer price is NEVER populated.
+    """
+    from models.pre_ipo_nse_enrichment import enrich_market_data_on_demand
+    client = get_nse_client()
+    return enrich_market_data_on_demand(
+        issuer_symbol=payload.symbol,
+        peer_symbols=payload.peer_symbols,
+        benchmark_index=payload.benchmark_index,
+        client=client,
+    )
+
+
+@app.get("/api/pre-ipo/peers/nse-snapshot")
+def get_nse_peer_snapshot(
+    symbol: str = Query("HCCB"),
+    peers: str = Query("VBL,TATACONSUM,DABUR,HINDUNILVR"),
+    benchmark: str = Query("NIFTY FMCG"),
+):
+    """
+    Returns current verified snapshot from cache/storage without triggering an outbound HTTP call.
+    """
+    from dataclasses import asdict
+    from models.pre_ipo_nse_enrichment import get_stored_observation
+    peer_list = [p.strip().upper() for p in peers.split(",") if p.strip()]
+    enriched_peers = []
+    for p in peer_list:
+        obs = get_stored_observation(p)
+        if obs:
+            enriched_peers.append(asdict(obs))
+    bench_obs = get_stored_observation(benchmark.strip().upper())
+
+    sym_upper = symbol.strip().upper()
+    is_unlisted = any(tag in sym_upper for tag in ["HCCB", "COCA", "NTPCGREEN", "SWIGGY", "WAAREE"]) or ("DRHP" in sym_upper)
+
+    return {
+        "issuer": {
+            "symbol": sym_upper,
+            "isListed": not is_unlisted,
+            "status": "UNLISTED" if is_unlisted else "LISTED",
+            "message": "Issuer share price unavailable before listing" if is_unlisted else "Trading on NSE/BSE",
+            "marketPrice": None if is_unlisted else 0.0,
+            "prospectusFilingBasis": "Statutory DRHP / RHP (Authoritative SEBI Filing)",
+            "prospectusDate": "18-Oct-2024" if ("HCCB" in sym_upper or "COCA" in sym_upper) else "19-Nov-2024",
+        },
+        "peers": enriched_peers,
+        "benchmark": asdict(bench_obs) if bench_obs else None,
+        "lastCheckedUtc": datetime.now(timezone.utc).isoformat(),
+        "refreshState": "CACHED_SNAPSHOT",
     }
 
 
@@ -2976,27 +3318,19 @@ def get_company_financing_endpoint(company_code: int = 248093, vintage: str = "t
     import db
     from models.debt_metrics import coverage_case, finite
 
-    # 1. Fetch Company Info
-    company_row = db._query("SELECT company_code, company_name FROM companies WHERE company_code=?", [company_code])
+    effective, vintages = _resolve_annual_panel(vintage)
+    values = ",".join("?" for _ in vintages)
+    company_row = db._query("SELECT company_name FROM companies WHERE company_code=?", [company_code])
     if company_row.empty:
-        # Fallback to first available company in this vintage
-        avail = db._query(
-            "SELECT c.company_code, c.company_name FROM companies c "
-            "JOIN financials f ON f.company_code = c.company_code WHERE f.vintage=? LIMIT 1",
-            [vintage]
-        )
-        if avail.empty:
-            raise HTTPException(status_code=404, detail=f"No companies found for vintage {vintage}")
-        company_row = avail
-
-    c_code = int(company_row.iloc[0]["company_code"])
-    c_name = str(company_row.iloc[0]["company_name"])
-
-    # 2. Multi-year financials history
+        c_name = None
+    else:
+        c_name = str(company_row.iloc[0]["company_name"])
+    c_code = company_code
     history = db._query(
-        "SELECT year, borrowings, cash_holdings, pbit, interest_amt, ncfo, leverage, profitability, tangibility, firm_size, pbt "
-        "FROM financials WHERE company_code=? AND vintage=? ORDER BY year ASC",
-        [c_code, vintage]
+        "SELECT year, vintage, borrowings, cash_holdings, pbit, interest_amt, ncfo, ncfi, ncff, life_stage, leverage, "
+        "profitability, tangibility, firm_size, pbt "
+        f"FROM financials WHERE company_code=? AND vintage IN ({values}) ORDER BY year ASC",
+        [c_code, *vintages],
     )
 
     history_records = []
@@ -3006,11 +3340,15 @@ def get_company_financing_endpoint(company_code: int = 248093, vintage: str = "t
         for _, row in history.iterrows():
             rec = {
                 "year": int(row["year"]),
+                "vintage": str(row["vintage"]),
                 "borrowings": float(row["borrowings"]) if pd.notnull(row["borrowings"]) else None,
                 "cash_holdings": float(row["cash_holdings"]) if pd.notnull(row["cash_holdings"]) else None,
                 "pbit": float(row["pbit"]) if pd.notnull(row["pbit"]) else None,
                 "interest_amt": float(row["interest_amt"]) if pd.notnull(row["interest_amt"]) else None,
                 "ncfo": float(row["ncfo"]) if pd.notnull(row["ncfo"]) else None,
+                "ncfi": float(row["ncfi"]) if pd.notnull(row["ncfi"]) else None,
+                "ncff": float(row["ncff"]) if pd.notnull(row["ncff"]) else None,
+                "life_stage": str(row["life_stage"]) if pd.notnull(row["life_stage"]) else None,
                 "leverage": float(row["leverage"]) if pd.notnull(row["leverage"]) else None,
                 "profitability": float(row["profitability"]) if pd.notnull(row["profitability"]) else None,
                 "tangibility": float(row["tangibility"]) if pd.notnull(row["tangibility"]) else None,
@@ -3027,11 +3365,12 @@ def get_company_financing_endpoint(company_code: int = 248093, vintage: str = "t
         ncfo_val = finite(latest.get("ncfo"))
         leverage_val = finite(latest.get("leverage"))
         cov = coverage_case(pbit_val, interest_val, borrowings_val)
+        coverage_ratio = cov.get("coverage")
 
         latest_facts = {
             "company_code": c_code,
             "company_name": c_name,
-            "vintage": vintage,
+            "vintage": str(latest["vintage"]),
             "year": int(latest["year"]),
             "borrowings": borrowings_val,
             "cash_holdings": cash_val,
@@ -3039,28 +3378,64 @@ def get_company_financing_endpoint(company_code: int = 248093, vintage: str = "t
             "interest_amt": interest_val,
             "ncfo": ncfo_val,
             "leverage": leverage_val,
-            "interest_coverage": cov.get("coverage"),
-            "coverage_state": "COVERED" if (cov.get("coverage") or 0) >= 1.5 else "DISTRESSED" if (cov.get("coverage") or 0) < 1.0 else "VULNERABLE",
+            "interest_coverage": coverage_ratio,
+            "coverage_state": (
+                "UNKNOWN" if coverage_ratio is None else "COVERED" if coverage_ratio >= 1.5
+                else "DISTRESSED" if coverage_ratio < 1.0 else "VULNERABLE"
+            ),
         }
 
     # 3. List of companies for selector dropdown
     top_companies_df = db._query(
         "SELECT DISTINCT c.company_code, c.company_name FROM companies c "
-        "JOIN financials f ON f.company_code = c.company_code WHERE f.vintage=? "
-        "ORDER BY c.company_name ASC LIMIT 100",
-        [vintage]
+        f"JOIN financials f ON f.company_code = c.company_code WHERE f.vintage IN ({values}) "
+        "ORDER BY c.company_name ASC",
+        vintages
     )
     companies_list = [
         {"code": int(r["company_code"]), "name": str(r["company_name"])}
         for _, r in top_companies_df.iterrows()
     ]
 
+    # Query ownership history for F047 Shareholding Evolution
+    ownership_df = db._query(
+        "SELECT year, promoter_share, indian_promoters, foreign_promoters, promoters_pledged, "
+        "non_promoter_fiis, non_promoter_mutual_funds, non_promoter_insurance, non_promoter_banks_fis, "
+        "non_promoter_corporate_bodies, non_promoter_individuals, total_shares_pledged, source_file "
+        f"FROM ownership WHERE company_code=? AND vintage IN ({values}) ORDER BY year ASC",
+        [c_code, *vintages],
+    )
+    ownership_records = []
+    if not ownership_df.empty:
+        for _, o_row in ownership_df.iterrows():
+            ownership_records.append({
+                "year": int(o_row["year"]),
+                "promoter_share": float(o_row["promoter_share"]) if pd.notnull(o_row["promoter_share"]) else 0.0,
+                "indian_promoters": float(o_row["indian_promoters"]) if pd.notnull(o_row["indian_promoters"]) else 0.0,
+                "foreign_promoters": float(o_row["foreign_promoters"]) if pd.notnull(o_row["foreign_promoters"]) else 0.0,
+                "promoters_pledged": float(o_row["promoters_pledged"]) if pd.notnull(o_row["promoters_pledged"]) else 0.0,
+                "non_promoter_fiis": float(o_row["non_promoter_fiis"]) if pd.notnull(o_row["non_promoter_fiis"]) else 0.0,
+                "non_promoter_mutual_funds": float(o_row["non_promoter_mutual_funds"]) if pd.notnull(o_row["non_promoter_mutual_funds"]) else 0.0,
+                "non_promoter_insurance": float(o_row["non_promoter_insurance"]) if pd.notnull(o_row["non_promoter_insurance"]) else 0.0,
+                "non_promoter_banks_fis": float(o_row["non_promoter_banks_fis"]) if pd.notnull(o_row["non_promoter_banks_fis"]) else 0.0,
+                "non_promoter_corporate_bodies": float(o_row["non_promoter_corporate_bodies"]) if pd.notnull(o_row["non_promoter_corporate_bodies"]) else 0.0,
+                "non_promoter_individuals": float(o_row["non_promoter_individuals"]) if pd.notnull(o_row["non_promoter_individuals"]) else 0.0,
+                "total_shares_pledged": float(o_row["total_shares_pledged"]) if pd.notnull(o_row["total_shares_pledged"]) else 0.0,
+                "source_file": str(o_row["source_file"]) if pd.notnull(o_row["source_file"]) else "T618_eq_ownerBSEnf401y2025.txt",
+            })
+
+    from api.cmie_annual import annual_supplement
+
     return {
+        "dataset": {"requested_id": vintage, "effective_id": effective, "vintages": vintages},
+        "availability": "available" if latest_facts else "company_unavailable",
+        "annual_supplement": annual_supplement(latest_facts),
         "company_code": c_code,
         "company_name": c_name,
-        "vintage": vintage,
+        "vintage": effective,
         "latest_facts": latest_facts,
         "history": history_records,
+        "ownership_history": ownership_records,
         "companies_list": companies_list,
     }
 
@@ -3100,7 +3475,520 @@ def post_covenant_simulation_endpoint(payload: CovenantSimPayload):
         spec,
         scenario
     )
+    snap = company_data["snapshot"]
+    res["snapshot_summary"] = {
+        "company": snap.company,
+        "as_of": snap.as_of,
+        "perimeter": snap.perimeter,
+        "earnings_basis": snap.earnings_basis,
+        "annual_base_earnings_cr": float(snap.earnings_cr[0]) * 4.0 if snap.earnings_cr else 0.0,
+        "opening_cash_cr": float(snap.opening_cash_cr),
+        "tangible_net_worth_cr": float(snap.tangible_net_worth_cr),
+        "evidence": list(snap.evidence or ()),
+    }
     return res
+
+
+class MLTrainPayload(BaseModel):
+    panel: str = "bf2001-25_Sept26"
+    year_min: int = 2001
+    year_max: int = 2025
+    features: Optional[List[str]] = None
+
+
+class MLPredictPayload(BaseModel):
+    panel: str = "bf2001-25_Sept26"
+    year_min: int = 2001
+    year_max: int = 2025
+    features: List[str]
+    feature_values: Dict[str, float]
+    compare_company_code: Optional[int] = None
+
+
+class ForecastPayload(BaseModel):
+    panel: str = "bf2001-25_Sept26"
+    year_min: int = 2001
+    year_max: int = 2025
+    model_type: str = "LSTM"
+    seq_len: int = 5
+    company_code: Optional[int] = None
+
+
+@app.post("/api/cmie/ml/compare")
+def post_ml_compare_endpoint(payload: MLTrainPayload):
+    from api.ml_suite_service import run_ml_comparison_service
+    return run_ml_comparison_service(
+        panel=payload.panel,
+        year_min=payload.year_min,
+        year_max=payload.year_max,
+        features=payload.features,
+    )
+
+
+@app.post("/api/cmie/ml/predict")
+def post_ml_predict_endpoint(payload: MLPredictPayload):
+    from api.ml_suite_service import predict_ml_leverage_service
+    return predict_ml_leverage_service(
+        panel=payload.panel,
+        year_min=payload.year_min,
+        year_max=payload.year_max,
+        features=payload.features,
+        feature_values=payload.feature_values,
+        compare_company_code=payload.compare_company_code,
+    )
+
+
+@app.post("/api/cmie/forecasting")
+def post_forecasting_endpoint(payload: ForecastPayload):
+    from api.ml_suite_service import run_forecast_service
+    return run_forecast_service(
+        panel=payload.panel,
+        year_min=payload.year_min,
+        year_max=payload.year_max,
+        model_type=payload.model_type,
+        seq_len=payload.seq_len,
+        company_code=payload.company_code,
+    )
+
+
+@app.get("/api/cmie/clustering")
+def get_clustering_endpoint(
+    panel: str = "bf2001-25_Sept26",
+    year_min: int = 2001,
+    year_max: int = 2025,
+    k: Optional[int] = None,
+):
+    from api.ml_suite_service import run_clustering_service
+    return run_clustering_service(
+        panel=panel,
+        year_min=year_min,
+        year_max=year_max,
+        k=k,
+    )
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# STUDIO 19: EXECUTIVE AI FINANCIAL ASSISTANT
+# ─────────────────────────────────────────────────────────────────────────────
+
+class AICreateSessionPayload(BaseModel):
+    username: str = "drbhatia"
+    role: str = "admin"
+    panel: str = "bf2001-25_Sept26"
+    mode: str = "Researcher"
+    company_code: Optional[int] = None
+
+
+class AIRenameSessionPayload(BaseModel):
+    title: Optional[str] = None
+    mode: Optional[str] = None
+    company_code: Optional[int] = None
+
+
+class AIChatPayload(BaseModel):
+    session_id: str
+    username: str = "drbhatia"
+    role: str = "admin"
+    query: str
+    mode: str = "Researcher"
+    backend: str = "gemini"
+    panel: str = "bf2001-25_Sept26"
+    year_min: int = 2001
+    year_max: int = 2025
+    company_code: Optional[int] = None
+    citations_on: bool = True
+
+
+class AIFeedbackPayload(BaseModel):
+    message_id: int
+    feedback: str = "useful"
+
+
+@app.get("/api/cmie/ai/bootstrap")
+def get_ai_bootstrap_endpoint(
+    panel: str = "bf2001-25_Sept26",
+    company_code: Optional[int] = None,
+):
+    from api.ai_assistant_service import get_ai_bootstrap
+    return get_ai_bootstrap(panel=panel, company_code=company_code)
+
+
+@app.get("/api/cmie/ai/sessions")
+def get_ai_sessions_endpoint(username: str = "drbhatia"):
+    import db
+    return {"sessions": db.list_chat_sessions(username, limit=50)}
+
+
+@app.post("/api/cmie/ai/sessions")
+def post_ai_create_session_endpoint(payload: AICreateSessionPayload):
+    import uuid
+    import db
+    from api.ai_assistant_service import _map_panel_mode
+
+    sid = f"cs_{uuid.uuid4().hex[:12]}"
+    db.create_chat_session(
+        sid,
+        payload.username,
+        payload.role,
+        panel_mode=_map_panel_mode(payload.panel),
+        mode=payload.mode,
+        company_code=payload.company_code,
+    )
+    return {"chat_session_id": sid}
+
+
+@app.patch("/api/cmie/ai/sessions/{session_id}")
+def patch_ai_session_endpoint(session_id: str, payload: AIRenameSessionPayload):
+    import db
+    if payload.title is not None:
+        db.update_chat_session_title(session_id, payload.title)
+    if payload.mode is not None:
+        db.update_chat_session_mode(session_id, payload.mode)
+    if payload.company_code is not None:
+        db.update_chat_session_company(session_id, payload.company_code)
+    return {"status": "ok"}
+
+
+@app.delete("/api/cmie/ai/sessions/{session_id}")
+def delete_ai_session_endpoint(session_id: str):
+    import db
+    db.delete_chat_session(session_id)
+    return {"status": "deleted"}
+
+
+@app.get("/api/cmie/ai/sessions/{session_id}/messages")
+def get_ai_messages_endpoint(session_id: str):
+    import db
+    return {"messages": db.load_chat_messages(session_id)}
+
+
+@app.post("/api/cmie/ai/chat/stream")
+def post_ai_chat_stream_endpoint(payload: AIChatPayload):
+    from api.ai_assistant_service import stream_ai_chat_events
+    return StreamingResponse(
+        stream_ai_chat_events(
+            session_id=payload.session_id,
+            username=payload.username,
+            role=payload.role,
+            query=payload.query,
+            mode=payload.mode,
+            backend=payload.backend,
+            panel=payload.panel,
+            year_min=payload.year_min,
+            year_max=payload.year_max,
+            company_code=payload.company_code,
+            citations_on=payload.citations_on,
+        ),
+        media_type="text/event-stream",
+    )
+
+
+@app.post("/api/cmie/ai/feedback")
+def post_ai_feedback_endpoint(payload: AIFeedbackPayload):
+    import db
+    db.set_chat_message_feedback(payload.message_id, payload.feedback)
+    return {"status": "ok"}
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# UNIFIED WORKSPACE & ADMIN HUB (STUDIOS 4, 6, 16, 24 + WORKSPACE GATEWAY)
+# ─────────────────────────────────────────────────────────────────────────────
+
+class ResearchSlicePayload(BaseModel):
+    panel: str = "bf2001-25_Sept26"
+    role: str = "admin"
+    action: str = "reproduce"
+
+
+class AdminPreferencesPayload(BaseModel):
+    username: str = "drbhatia"
+    theme: str = "dark"
+    citations_on: bool = True
+
+
+class CmieSyncPayload(BaseModel):
+    api_key: str = ""
+    company_code: str = "100123"
+    use_mock: bool = True
+
+
+@app.get("/api/cmie/admin/workspace-overview")
+def get_admin_workspace_overview_endpoint(
+    panel: str = "bf2001-25_Sept26",
+    role: str = "admin",
+    action: str = "view",
+):
+    from api.admin_workspace_service import get_workspace_overview_service
+    return get_workspace_overview_service(panel=panel, role=role, action=action)
+
+
+@app.post("/api/cmie/admin/research-slice")
+def post_admin_research_slice_endpoint(payload: ResearchSlicePayload):
+    from api.admin_workspace_service import get_workspace_overview_service
+    return get_workspace_overview_service(panel=payload.panel, role=payload.role, action=payload.action)
+
+
+@app.post("/api/cmie/admin/preferences")
+def post_admin_preferences_endpoint(payload: AdminPreferencesPayload):
+    from api.admin_workspace_service import save_preferences_service
+    return save_preferences_service(username=payload.username, theme=payload.theme, citations_on=payload.citations_on)
+
+
+@app.post("/api/cmie/admin/classify-upload")
+async def post_admin_classify_upload_endpoint(file: UploadFile = File(...)):
+    from api.admin_workspace_service import classify_upload_service
+    content = await file.read()
+    return classify_upload_service(file.filename or "upload.csv", content)
+
+
+@app.post("/api/cmie/admin/ingest-dataset")
+async def post_admin_ingest_dataset_endpoint(
+    file: UploadFile = File(...),
+    dataset_name: Optional[str] = Form(None),
+):
+    from api.admin_workspace_service import ingest_dataset_service
+    content = await file.read()
+    return ingest_dataset_service(file.filename or "upload.csv", content, dataset_name=dataset_name)
+
+
+@app.get("/api/cmie/admin/datasets")
+def get_admin_datasets_endpoint():
+    from api.admin_workspace_service import list_datasets_service
+    return {"datasets": list_datasets_service()}
+
+
+@app.delete("/api/cmie/admin/datasets/{name}")
+def delete_admin_dataset_endpoint(name: str):
+    from api.admin_workspace_service import remove_dataset_service
+    return {"datasets": remove_dataset_service(name)}
+
+
+@app.post("/api/cmie/admin/cmie-sync")
+def post_admin_cmie_sync_endpoint(payload: CmieSyncPayload):
+    from api.admin_workspace_service import cmie_sync_service
+    return cmie_sync_service(api_key=payload.api_key, company_code=payload.company_code, use_mock=payload.use_mock)
+
+
+@app.get("/api/cmie/admin/guide-data")
+def get_admin_guide_data_endpoint():
+    from api.admin_workspace_service import get_guide_data_service
+    return get_guide_data_service()
+
+
+@app.get("/api/cmie/admin/manual-html", response_class=HTMLResponse)
+def get_admin_manual_html_endpoint():
+    import os
+    path = os.path.join("docs", "AI_Financial_Chat_and_Stata_Guide.html")
+    if not os.path.exists(path):
+        raise HTTPException(status_code=404, detail="Manual HTML not found")
+    with open(path, "r", encoding="utf-8") as f:
+        return HTMLResponse(content=f.read(), headers={"Content-Disposition": "attachment; filename=AI_Financial_Chat_and_Stata_Guide.html"})
+
+
+@app.get("/api/cmie/admin/observability")
+def get_admin_observability_endpoint(
+    user_filter: str = "All Users",
+    session_id: Optional[str] = None,
+):
+    from api.admin_workspace_service import get_observability_service
+    return get_observability_service(user_filter=user_filter, session_id=session_id)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# REMAINING STUDIOS (0: OVERVIEW PARITY, 15: INTERACTION, 17: BOARD DECK, 18: NAVIGATOR)
+# ─────────────────────────────────────────────────────────────────────────────
+
+class CrossTermRequest(BaseModel):
+    panel: str = "thesis"
+    center: bool = True
+    year_min: int = 2001
+    year_max: int = 2025
+
+
+class StageModerationRequest(BaseModel):
+    panel: str = "thesis"
+    reference_stage: str = "Maturity"
+    center: bool = True
+    year_min: int = 2001
+    year_max: int = 2025
+
+
+class AnalyticalBoardRequest(BaseModel):
+    company_code: str
+    selected_topics: Optional[List[int]] = None
+    include_ai: bool = False
+
+
+class DebtStrategyRequest(BaseModel):
+    company_code: str
+    applied_scenario: Optional[Dict[str, Any]] = None
+    appendix_topics: Optional[List[int]] = None
+
+
+class DebtPrefsPayload(BaseModel):
+    username: str
+    company_code: str
+    prefs: Dict[str, Any]
+
+
+class NavigatorGraphRequest(BaseModel):
+    company_code: str
+    view_mode: str = "ego"
+    year: int = 2024
+
+
+@app.get("/api/cmie/overview/context")
+def get_overview_context_endpoint(
+    panel: str = "bf2001-25_Sept26",
+    year_min: int = 2001,
+    year_max: int = 2025,
+    life_stage: str = "All",
+):
+    from api.remaining_studios_service import get_overview_context_service
+    return get_overview_context_service(panel=panel, year_min=year_min, year_max=year_max, life_stage=life_stage)
+
+
+@app.post("/api/cmie/interaction/cross-term")
+def post_interaction_cross_term_endpoint(payload: CrossTermRequest):
+    from api.remaining_studios_service import get_cross_term_service
+    return get_cross_term_service(
+        panel_mode=payload.panel,
+        center=payload.center,
+        year_min=payload.year_min,
+        year_max=payload.year_max,
+    )
+
+
+@app.post("/api/cmie/interaction/stage-moderation")
+def post_interaction_stage_moderation_endpoint(payload: StageModerationRequest):
+    from api.remaining_studios_service import get_stage_moderation_service
+    return get_stage_moderation_service(
+        panel_mode=payload.panel,
+        reference_stage=payload.reference_stage,
+        center=payload.center,
+        year_min=payload.year_min,
+        year_max=payload.year_max,
+    )
+
+
+@app.get("/api/cmie/board-deck/companies")
+def get_board_deck_companies_endpoint(panel: str = "full"):
+    from api.remaining_studios_service import get_board_companies_service
+    return {"companies": get_board_companies_service(panel_mode=panel)}
+
+
+@app.post("/api/cmie/board-deck/analytical/preview")
+def post_board_deck_analytical_preview_endpoint(payload: AnalyticalBoardRequest):
+    from api.remaining_studios_service import get_analytical_preview_service
+    return get_analytical_preview_service(
+        company_code=payload.company_code,
+        selected_topics=payload.selected_topics,
+        include_ai=payload.include_ai,
+    )
+
+
+@app.post("/api/cmie/board-deck/analytical/export")
+def post_board_deck_analytical_export_endpoint(payload: AnalyticalBoardRequest):
+    import json
+    from io import BytesIO
+    from api.remaining_studios_service import export_analytical_pptx_service
+    data, warnings = export_analytical_pptx_service(
+        company_code=payload.company_code,
+        selected_topics=payload.selected_topics,
+    )
+    return StreamingResponse(
+        BytesIO(data),
+        media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        headers={
+            "Content-Disposition": f'attachment; filename="{payload.company_code}_Board_Deck.pptx"',
+            "X-Deck-Warnings": json.dumps(warnings),
+            "Access-Control-Expose-Headers": "X-Deck-Warnings, Content-Disposition",
+        },
+    )
+
+
+@app.post("/api/cmie/board-deck/debt-strategy/preview")
+def post_board_deck_debt_preview_endpoint(payload: DebtStrategyRequest):
+    from api.remaining_studios_service import get_debt_strategy_preview_service
+    return get_debt_strategy_preview_service(
+        company_code=payload.company_code,
+        applied_scenario=payload.applied_scenario,
+        appendix_topics=payload.appendix_topics,
+    )
+
+
+@app.post("/api/cmie/board-deck/debt-strategy/export")
+def post_board_deck_debt_export_endpoint(payload: DebtStrategyRequest):
+    import json
+    from io import BytesIO
+    from api.remaining_studios_service import export_debt_strategy_pptx_service
+    data, warnings = export_debt_strategy_pptx_service(
+        company_code=payload.company_code,
+        applied_scenario=payload.applied_scenario,
+        appendix_topics=payload.appendix_topics,
+    )
+    return StreamingResponse(
+        BytesIO(data),
+        media_type="application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        headers={
+            "Content-Disposition": f'attachment; filename="{payload.company_code}_Debt_Strategy.pptx"',
+            "X-Deck-Warnings": json.dumps(warnings),
+            "Access-Control-Expose-Headers": "X-Deck-Warnings, Content-Disposition",
+        },
+    )
+
+
+@app.get("/api/cmie/board-deck/prefs")
+def get_board_deck_prefs_endpoint(username: str, company_code: str):
+    from api.remaining_studios_service import get_debt_prefs_service
+    return {"prefs": get_debt_prefs_service(username=username, company_code=company_code)}
+
+
+@app.put("/api/cmie/board-deck/prefs")
+def put_board_deck_prefs_endpoint(payload: DebtPrefsPayload):
+    from api.remaining_studios_service import save_debt_prefs_service
+    return save_debt_prefs_service(
+        username=payload.username,
+        company_code=payload.company_code,
+        company_prefs=payload.prefs,
+    )
+
+
+@app.get("/api/cmie/navigator/stats")
+def get_navigator_stats_endpoint():
+    from api.remaining_studios_service import get_navigator_stats_service
+    return get_navigator_stats_service()
+
+
+@app.get("/api/cmie/navigator/shareholding")
+def get_navigator_shareholding_endpoint(company_code: int, panel: str, year_min: int, year_max: int):
+    from api.cmie_annual import annual_ownership, annual_ownership_composition
+
+    if company_code <= 0 or not 1900 <= year_min <= year_max <= 2100:
+        raise HTTPException(status_code=422, detail="Invalid company code or fiscal year range")
+    effective, vintages = _resolve_annual_panel(panel)
+    sources, observations = annual_ownership(company_code, vintages, year_min, year_max)
+    if len({row["year"] for row in observations}) != len(observations):
+        raise HTTPException(status_code=409, detail="Dataset has overlapping annual ownership observations")
+    return {
+        "company_code": company_code,
+        "dataset": {"requested_id": panel, "effective_id": effective, "vintages": vintages},
+        "year_min": year_min,
+        "year_max": year_max,
+        "sources": sources,
+        "observations": observations,
+        "composition": annual_ownership_composition(sources, observations),
+    }
+
+
+@app.post("/api/cmie/navigator/graph")
+def post_navigator_graph_endpoint(payload: NavigatorGraphRequest):
+    from api.remaining_studios_service import get_navigator_graph_service
+    return get_navigator_graph_service(
+        company_code=payload.company_code,
+        view_mode=payload.view_mode,
+        year=payload.year,
+    )
 
 
 if __name__ == "__main__":

@@ -12,6 +12,7 @@ Use: py -3.12 -m cmie.load_vintage ./DataV2 --vintage cmie_2025
 
 See docs/plans/2026-04-21-datav2-vintage-ingest.md.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -21,11 +22,13 @@ import math
 import os
 import re
 import sqlite3
-import sys
+from contextlib import closing
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
+
+
+from cmie.annual_backfill import publish_tfiles, validate_t617
 
 
 DB_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "capital_structure.db")
@@ -91,9 +94,10 @@ def _read_pipe(path: Path, skiprows: int) -> pd.DataFrame:
 
 
 def _find_file(datadir: Path, prefix: str) -> Path:
-    for p in sorted(datadir.glob(f"{prefix}*.txt")):
-        return p
-    raise FileNotFoundError(f"No file starting with {prefix} in {datadir}")
+    matches = list(datadir.glob(f"{prefix}*.txt"))
+    if len(matches) != 1:
+        raise ValueError(f"Expected exactly one {prefix} extract in {datadir}; found {len(matches)}")
+    return matches[0]
 
 
 def _to_float_series(s: pd.Series) -> pd.Series:
@@ -115,7 +119,6 @@ def load_companies(conn: sqlite3.Connection, datadir: Path, vintage: str, source
 
     cur = conn.cursor()
     inserted = 0
-    updated = 0
     for _, row in df.iterrows():
         code = int(row["Company Code"])
         name = row["Company Name"]
@@ -134,61 +137,15 @@ def load_companies(conn: sqlite3.Connection, datadir: Path, vintage: str, source
         except Exception:
             industry_type = None
 
-        existing = cur.execute(
-            "SELECT company_code FROM companies WHERE company_code = ?", (code,)
-        ).fetchone()
-        if existing:
-            cur.execute(
-                """UPDATE companies
-                   SET company_name = ?, nse_symbol = ?, inc_year = ?,
-                       industry_group = ?, industry_group_code = ?, industry_type = ?
-                   WHERE company_code = ?""",
-                (name, nse, inc_year, industry_group, industry_group_code, industry_type, code),
-            )
-            updated += 1
-        else:
-            cur.execute(
-                """INSERT INTO companies
-                   (company_code, company_name, nse_symbol, inc_year,
-                    industry_group, industry_group_code, industry_type)
-                   VALUES (?,?,?,?,?,?,?)""",
-                (code, name, nse, inc_year, industry_group, industry_group_code, industry_type),
-            )
-            inserted += 1
-
-    # Apply code remaps. Mark old code superseded_by new, so joins can union both.
-    for old_code, spec in CODE_REMAPS.items():
-        new_code = spec["new_code"]
-        new_exists = cur.execute("SELECT 1 FROM companies WHERE company_code=?", (new_code,)).fetchone()
-        old_exists = cur.execute("SELECT 1 FROM companies WHERE company_code=?", (old_code,)).fetchone()
-        if new_exists and old_exists:
-            cur.execute(
-                "UPDATE companies SET superseded_by = ? WHERE company_code = ? AND (superseded_by IS NULL OR superseded_by != ?)",
-                (new_code, old_code, new_code),
-            )
-
-    # Mark companies absent from the new universe as delisted in the prior year.
-    # Only tag firms that exist in DB but are not in the new T616 list AND not already
-    # flagged as superseded (to avoid double-tagging Tata Motors old code).
-    v2_codes = set(df["Company Code"].astype(int).tolist())
-    absent = cur.execute(
-        "SELECT company_code FROM companies WHERE company_code NOT IN ({}) AND delisted_in_year IS NULL AND superseded_by IS NULL".format(
-            ",".join(str(c) for c in v2_codes) if v2_codes else "NULL"
+        cur.execute(
+            """INSERT INTO companies (
+                   company_code, company_name, nse_symbol, inc_year,
+                   industry_group, industry_group_code, industry_type
+               ) VALUES (?,?,?,?,?,?,?) ON CONFLICT(company_code) DO NOTHING""",
+            (code, name, nse, inc_year, industry_group, industry_group_code, industry_type),
         )
-    ).fetchall()
-    # Delisted year = max(year in existing financials for that code) — best effort.
-    for (code,) in absent:
-        last_yr = cur.execute(
-            "SELECT MAX(year) FROM financials WHERE company_code = ?", (code,)
-        ).fetchone()[0]
-        if last_yr:
-            cur.execute(
-                "UPDATE companies SET delisted_in_year = ? WHERE company_code = ?",
-                (int(last_yr), code),
-            )
-
-    conn.commit()
-    print(f"  companies: +{inserted} inserted, {updated} updated, {len(absent)} flagged delisted")
+        inserted += cur.rowcount
+    print(f"  companies: {inserted} new identities")
 
 
 def load_financials(conn: sqlite3.Connection, datadir: Path, vintage: str, source_files: dict) -> int:
@@ -212,17 +169,38 @@ def load_financials(conn: sqlite3.Connection, datadir: Path, vintage: str, sourc
     age_map = dict(zip(t616["Company Code"].dropna().astype(int), t616["Age group"]))
 
     num_cols = [
-        "prof", "tang", "tax", "dvnd", "interest", "size",
-        "PBIT", "PBT", "Intamt", "Total capital", "Reserves and funds",
-        "Borrowings", "Debentures and bonds", "Total liabilities",
-        "ncfo", "ncfi", "ncff",
-        "Debt to equity ratio (times)", "Total outside liabilities", "Short-term borrowings",
+        "prof",
+        "tang",
+        "tax",
+        "dvnd",
+        "interest",
+        "size",
+        "PBIT",
+        "PBT",
+        "Intamt",
+        "Total capital",
+        "Reserves and funds",
+        "Borrowings",
+        "Debentures and bonds",
+        "Total liabilities",
+        "ncfo",
+        "ncfi",
+        "ncff",
+        "Debt to equity ratio (times)",
+        "Total outside liabilities",
+        "Short-term borrowings",
     ]
     for c in num_cols:
         if c in df.columns:
             df[c] = _to_float_series(df[c])
 
     cur = conn.cursor()
+    previous_cash_flows = {
+        (code, year): (ncfo, ncfi, ncff, total)
+        for code, year, ncfo, ncfi, ncff, total in cur.execute(
+            "SELECT company_code, year, ncfo, ncfi, ncff, net_cash_flow FROM financials WHERE vintage=?", (vintage,)
+        )
+    }
     # Idempotency: clear any prior rows for this vintage before insert.
     cur.execute("DELETE FROM financials WHERE vintage = ?", (vintage,))
 
@@ -293,35 +271,63 @@ def load_financials(conn: sqlite3.Connection, datadir: Path, vintage: str, sourc
         ibc_2016_20 = 1 if 2016 <= year <= 2020 else 0
         covid_dummy = 1 if year in (2020, 2021) else 0
 
-        net_cash_flow = None
-        try:
-            parts = [v for v in (ncfo, ncfi, ncff) if v is not None]
-            if parts:
-                net_cash_flow = float(sum(parts))
-        except Exception:
-            net_cash_flow = None
+        previous = previous_cash_flows.get((code, year))
+        if previous is not None and previous[:3] == (ncfo, ncfi, ncff):
+            net_cash_flow = previous[3]
+        else:
+            parts = [value for value in (ncfo, ncfi, ncff) if value is not None]
+            net_cash_flow = float(sum(parts)) if parts else None
 
         cur.execute(
             insert_sql,
             (
-                code, year, slot_date, slot_year, age_group, cls_code, life_stage,
-                leverage, lev_pct, lev1_100,
-                profitability_dec, prof100, tangibility_dec, tang100,
-                _none_if_nan(row.get("tax")), _none_if_nan(row.get("dvnd")),
+                code,
+                year,
+                slot_date,
+                slot_year,
+                age_group,
+                cls_code,
+                life_stage,
+                leverage,
+                lev_pct,
+                lev1_100,
+                profitability_dec,
+                prof100,
+                tangibility_dec,
+                tang100,
+                _none_if_nan(row.get("tax")),
+                _none_if_nan(row.get("dvnd")),
                 _none_if_nan(row.get("interest")),
-                size, log_size, ln_size, tax_shield,
-                pbit, _none_if_nan(row.get("PBT")), _none_if_nan(row.get("Intamt")),
-                _none_if_nan(row.get("Total capital")), _none_if_nan(row.get("Reserves and funds")),
-                _none_if_nan(row.get("Borrowings")), _none_if_nan(row.get("Debentures and bonds")),
+                size,
+                log_size,
+                ln_size,
+                tax_shield,
+                pbit,
+                _none_if_nan(row.get("PBT")),
+                _none_if_nan(row.get("Intamt")),
+                _none_if_nan(row.get("Total capital")),
+                _none_if_nan(row.get("Reserves and funds")),
+                _none_if_nan(row.get("Borrowings")),
+                _none_if_nan(row.get("Debentures and bonds")),
                 _none_if_nan(row.get("Total liabilities")),
-                ncfo, ncfi, ncff, net_cash_flow, ncf_dummy,
-                oc, ic, fc, gfc, ibc_2016, ibc_2016_20, covid_dummy,
-                vintage, source_files["T617"],
+                ncfo,
+                ncfi,
+                ncff,
+                net_cash_flow,
+                ncf_dummy,
+                oc,
+                ic,
+                fc,
+                gfc,
+                ibc_2016,
+                ibc_2016_20,
+                covid_dummy,
+                vintage,
+                source_files["T617"],
             ),
         )
         inserted += 1
 
-    conn.commit()
     print(f"  financials: +{inserted} rows (vintage={vintage})")
     return inserted
 
@@ -363,7 +369,8 @@ def load_ownership(conn: sqlite3.Connection, datadir: Path, vintage: str, source
                 vintage, source_file
             ) VALUES (?,?, ?,?,?,?, ?,?,?, ?,?,?, ?,?,?, ?,?,?, ?,?,?,?, ?,?, ?,?)""",
             (
-                code, year,
+                code,
+                year,
                 g(row, "Promoters (In %) - Shares held"),
                 g(row, "Indian Promoters (In %) - Shares held"),
                 g(row, "Foreign Promoters (In %) - Shares held"),
@@ -386,12 +393,12 @@ def load_ownership(conn: sqlite3.Connection, datadir: Path, vintage: str, source
                 g(row, "Shares  held  by Custodians (In %) - Shares held"),
                 g(row, "Non-promoter Investors holding nominal invest. upto Rs 1 lakh (In %) - Shares held"),
                 g(row, "Non-promoter Investors holding nominal invest. over Rs 1 lakh (In %) - Shares held"),
-                vintage, source_files["T618"],
+                vintage,
+                source_files["T618"],
             ),
         )
         inserted += 1
 
-    conn.commit()
     print(f"  ownership: +{inserted} rows (vintage={vintage})")
     return inserted
 
@@ -433,12 +440,11 @@ def load_market_indices(conn: sqlite3.Connection, datadir: Path, vintage: str, s
         for _, r in df.iterrows()
     ]
     cur.executemany(
-        """INSERT OR REPLACE INTO market_index_series
+        """INSERT INTO market_index_series
            (index_code, index_name, year, slot_date, index_date, index_closing, vintage, source_file)
            VALUES (?,?,?,?,?,?,?,?)""",
         rows,
     )
-    conn.commit()
 
     n_series = cur.execute("SELECT COUNT(DISTINCT index_code) FROM market_index_series").fetchone()[0]
     n_rows = cur.execute("SELECT COUNT(*) FROM market_index_series").fetchone()[0]
@@ -464,41 +470,43 @@ def update_vintage_metadata(conn: sqlite3.Connection, vintage: str, counts: dict
             f"Loaded by cmie.load_vintage at {now}",
         ),
     )
-    conn.commit()
 
 
-def run(datadir: str, vintage: str) -> None:
-    datadir_p = Path(datadir).resolve()
-    if not datadir_p.exists():
-        raise SystemExit(f"Data directory not found: {datadir_p}")
-
-    conn = sqlite3.connect(DB_PATH)
-    conn.execute("PRAGMA foreign_keys=ON")
-    source_files: dict[str, str] = {}
-    try:
-        print(f"Loading vintage '{vintage}' from {datadir_p}")
+def run(datadir: str, vintage: str, database: str | Path = DB_PATH) -> None:
+    datadir_p = Path(datadir).resolve(strict=True)
+    if not datadir_p.is_dir() or not vintage or vintage != vintage.strip():
+        raise ValueError("Supply a source directory and a nonblank vintage identifier")
+    files = {prefix: _find_file(datadir_p, prefix) for prefix in HEADER_SKIPROWS}
+    uri = Path(database).resolve(strict=True).as_uri() + "?mode=rw"
+    with closing(sqlite3.connect(uri, uri=True)) as conn, conn:
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("BEGIN IMMEDIATE")
+        previous = conn.execute("SELECT description FROM data_vintages WHERE vintage=?", (vintage,)).fetchone()
+        if previous and vintage != "cmie_2025" and not (previous[0] or "").startswith("Loaded by cmie.load_vintage"):
+            raise ValueError(f"Vintage {vintage!r} was published by a different source pipeline")
+        source_files: dict[str, str] = {}
         load_companies(conn, datadir_p, vintage, source_files)
         n_fin = load_financials(conn, datadir_p, vintage, source_files)
         n_own = load_ownership(conn, datadir_p, vintage, source_files)
         n_idx = load_market_indices(conn, datadir_p, vintage, source_files)
-
         update_vintage_metadata(
             conn,
             vintage,
             {"financials": n_fin, "ownership": n_own, "market_index_series": n_idx},
             source_files,
         )
-        print("Done.")
-    finally:
-        conn.close()
+        validate_t617(files["T617"])
+        publish_tfiles(conn, vintage, files)
+    print(f"Published {vintage}")
 
 
 def main(argv: list[str] | None = None) -> None:
     p = argparse.ArgumentParser(description="Load a CMIE DataV_ directory into the vintage-tagged schema.")
     p.add_argument("datadir", help="Path to DataV2/ (or DataV3/, etc.)")
     p.add_argument("--vintage", required=True, help="Vintage tag, e.g. cmie_2025")
+    p.add_argument("--database", type=Path, default=DB_PATH)
     args = p.parse_args(argv)
-    run(args.datadir, args.vintage)
+    run(args.datadir, args.vintage, args.database)
 
 
 if __name__ == "__main__":

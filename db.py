@@ -40,19 +40,6 @@ def is_cmie_lab_enabled() -> bool:
         return False
 
 
-# Set WAL mode and performance indexes once at import time
-_init_conn = sqlite3.connect(DB_PATH)
-_init_conn.execute("PRAGMA journal_mode=WAL")
-try:
-    _init_conn.execute("CREATE INDEX IF NOT EXISTS idx_fin_vint_stage_lev ON financials(panel_vintage, life_stage, leverage)")
-    _init_conn.execute("CREATE INDEX IF NOT EXISTS idx_fin_vint_yr_lev ON financials(panel_vintage, year, leverage)")
-    _init_conn.execute("CREATE INDEX IF NOT EXISTS idx_comp_code_ind ON companies(company_code, industry_group)")
-    _init_conn.commit()
-except Exception:
-    pass
-_init_conn.close()
-
-
 def _register_sqlite_stats_functions(conn):
     try:
         import numpy as np
@@ -726,8 +713,8 @@ def _vintage_predicate(panel_mode: str, table_prefix: str = "") -> tuple[str, li
     p = f"{table_prefix}." if table_prefix else ""
     if panel_mode in ("bf2001_25_sept26", "bf_sept26", "bf2001-25_Sept26"):
         return f"{p}vintage = ?", ["bf2001_25_sept26"]
-    if panel_mode == "thesis":
-        return f"{p}vintage = ?", ["thesis"]
+    if panel_mode in ("thesis", "cmie_2025"):
+        return f"{p}vintage = ?", [panel_mode]
     if panel_mode == "run3":
         return f"{p}vintage = ?", ["run3"]
     if panel_mode == "us_av_2024":
@@ -875,8 +862,11 @@ def get_industry_summary(filters_tuple):
 
 
 @st.cache_data(ttl=600)
-def get_company_detail(company_code):
-    sql = """
+def get_company_detail(company_code, filters_tuple=None):
+    where, params = (
+        _build_where(_deserialize_filters(filters_tuple), "f") if filters_tuple is not None else ("1=1", [])
+    )
+    sql = f"""
         SELECT f.year, f.life_stage, f.leverage, f.profitability, f.tangibility,
                f.tax, f.dividend, f.firm_size, f.log_size, f.tax_shield, f.borrowings,
                f.debentures_bonds, f.total_capital, f.reserves_and_funds,
@@ -886,11 +876,11 @@ def get_company_detail(company_code):
                o.promoter_share, o.indian_promoters, o.foreign_promoters,
                o.non_promoters, o.non_promoter_institutions, o.non_promoter_fiis
         FROM financials f
-        LEFT JOIN ownership o ON f.company_code = o.company_code AND f.year = o.year
-        WHERE f.company_code = ?
+        LEFT JOIN ownership o ON f.company_code = o.company_code AND f.year = o.year AND f.vintage = o.vintage
+        WHERE f.company_code = ? AND {where}
         ORDER BY f.year
     """
-    return _query(sql, [company_code])
+    return _query(sql, [company_code, *params])
 
 
 def get_company_peers(company_code: int, full_panel_df, n: int = 20):
@@ -997,19 +987,18 @@ def get_leverage_percentiles():
     return df["leverage"].quantile(0.01), df["leverage"].quantile(0.99)
 
 
-@st.cache_data(ttl=600)
 def get_full_data_explorer(filters_tuple):
     filters = _deserialize_filters(filters_tuple)
     where, params = _build_where(filters, "f")
     sql = f"""
-        SELECT c.company_name, c.nse_symbol, c.industry_group, f.year, f.life_stage,
+        SELECT c.company_name, c.nse_symbol, c.industry_group, f.year, f.life_stage, f.company_code, f.vintage,
                f.leverage, f.profitability, f.tangibility, f.tax, f.dividend,
                f.firm_size, f.tax_shield, f.borrowings, f.total_liabilities,
                f.cash_holdings, f.ncfo, f.ncfi, f.ncff,
                o.promoter_share, o.non_promoters
         FROM financials f
         JOIN companies c ON f.company_code = c.company_code
-        LEFT JOIN ownership o ON f.company_code = o.company_code AND f.year = o.year
+        LEFT JOIN ownership o ON f.company_code = o.company_code AND f.year = o.year AND f.vintage = o.vintage
         WHERE {where}
         ORDER BY c.company_name, f.year
     """
@@ -1089,7 +1078,7 @@ def get_panel_data(filters_tuple):
                m.index_yield AS market_yield
         FROM financials f
         JOIN companies c ON f.company_code = c.company_code
-        LEFT JOIN ownership o ON f.company_code = o.company_code AND f.year = o.year
+        LEFT JOIN ownership o ON f.company_code = o.company_code AND f.year = o.year AND f.vintage = o.vintage
         LEFT JOIN market_index m ON f.year = m.year
         WHERE {where}
         ORDER BY f.company_code, f.year

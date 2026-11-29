@@ -35,9 +35,9 @@ interface BenchmarkData {
     industry_group: string;
     dominant_stage: string;
     avg_leverage: number;
-    avg_profitability: number;
+    avg_profitability: number | null;
     avg_tangibility: number;
-    current_borrowings: number;
+    current_borrowings: number | null;
     n_years: number;
   };
   company_series: Array<{
@@ -124,58 +124,60 @@ export const SectorPeerBenchmarks: React.FC<SectorPeerBenchmarksProps> = ({
   // 3M India Ltd. default company code: 36277
   const [selectedCode, setSelectedCode] = useState<number>(36277);
   const [data, setData] = useState<BenchmarkData | null>(null);
+  const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
 
-  // 1. Fetch company directory and sort alphabetically
   useEffect(() => {
-    fetch('http://localhost:8000/api/cmie/companies')
+    const controller = new AbortController();
+    setCompanies([]);
+    fetch("/api/cmie/companies?panel=" + encodeURIComponent(activePanel), { signal: controller.signal })
       .then((res) => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        if (!res.ok) throw new Error("Company list unavailable.");
         return res.json();
       })
-      .then((resData) => {
-        if (resData && resData.companies) {
-          // Sort alphabetically by company_name
-          const sorted = [...resData.companies].sort((a: CompanyItem, b: CompanyItem) =>
-            a.company_name.localeCompare(b.company_name)
-          );
-          setCompanies(sorted);
-
-          // Find 3M India Ltd. to ensure initial default is always on 3M India Ltd.
-          const m3 = sorted.find((c: CompanyItem) =>
-            c.company_name.toLowerCase().includes('3m india')
-          ) || sorted[0];
-
-          if (m3) {
-            setSelectedCode(m3.company_code);
-          }
-        }
+      .then((payload: { companies: CompanyItem[] }) => {
+        if (controller.signal.aborted) return;
+        setCompanies(payload.companies);
+        setSelectedCode((code) => payload.companies.some((company) => company.company_code === code) ? code : 0);
       })
-      .catch((err) => console.error('Failed to load company directory:', err));
-  }, []);
+      .catch((err) => {
+        if (!controller.signal.aborted) setError(err.message);
+      });
+    return () => controller.abort();
+  }, [activePanel]);
 
   // 2. Fetch peer benchmarks when selectedCode or filters change
   useEffect(() => {
-    if (!selectedCode) return;
+    if (!selectedCode) {
+      setData(null);
+      setLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    setData(null);
+    setError(null);
     setLoading(true);
     const panelId = activePanel.toLowerCase().replace(/[^a-z0-9]/g, '_');
-    const url = `http://localhost:8000/api/cmie/peer-benchmarks?company_code=${selectedCode}&panel=${encodeURIComponent(
+    const url = `/api/cmie/peer-benchmarks?company_code=${selectedCode}&panel=${encodeURIComponent(
       panelId
     )}&year_min=${yearMin}&year_max=${yearMax}`;
 
-    fetch(url)
+    fetch(url, { signal: controller.signal })
       .then((res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return res.json();
       })
       .then((resData: BenchmarkData) => {
+        if (controller.signal.aborted) return;
         setData(resData);
         setLoading(false);
       })
       .catch((err) => {
-        console.error('Failed to load peer benchmarks:', err);
+        if (controller.signal.aborted) return;
+        setError(err.message);
         setLoading(false);
       });
+    return () => controller.abort();
   }, [selectedCode, activePanel, yearMin, yearMax]);
 
   // Crisis event bands
@@ -515,7 +517,14 @@ export const SectorPeerBenchmarks: React.FC<SectorPeerBenchmarksProps> = ({
   if (!data) {
     return (
       <div className="bg-rose-950/20 border border-rose-500/30 rounded-2xl p-6 text-center text-rose-300 text-sm">
-        Failed to load benchmark data for active selection.
+        <p role="status">{error ?? "Select a company with observations in this dataset."}</p>
+        {companies.length > 0 && (
+          <select aria-label="Select enterprise" value={selectedCode} onChange={(event) => setSelectedCode(Number(event.target.value))}
+            className="mt-2 rounded bg-slate-950 px-3 py-2 text-slate-200">
+            <option value={0}>Select enterprise</option>
+            {companies.map((company) => <option key={company.company_code} value={company.company_code}>{company.company_name}</option>)}
+          </select>
+        )}
       </div>
     );
   }
@@ -587,9 +596,13 @@ export const SectorPeerBenchmarks: React.FC<SectorPeerBenchmarksProps> = ({
             <div className="flex items-center gap-2">
               <Building className="w-4 h-4 text-indigo-400" />
               <span className="text-base font-extrabold text-white">{company_info.company_name}</span>
-              {company_info.nse_symbol && (
+              {company_info.nse_symbol ? (
                 <span className="px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 font-mono font-bold text-xs border border-indigo-500/30">
                   NSE: {company_info.nse_symbol}
+                </span>
+              ) : (
+                <span className="px-2 py-0.5 rounded bg-amber-500/10 text-amber-300 font-mono text-[10px] border border-amber-500/20">
+                  Share price unavailable before listing
                 </span>
               )}
             </div>
@@ -609,11 +622,11 @@ export const SectorPeerBenchmarks: React.FC<SectorPeerBenchmarksProps> = ({
             </div>
             <div>
               <span className="text-[10px] text-slate-500 block uppercase">Avg ROA</span>
-              <span className="font-bold text-cyan-300">{(company_info.avg_profitability * 100).toFixed(1)}%</span>
+              <span className="font-bold text-cyan-300">{company_info.avg_profitability === null ? "Unavailable" : (company_info.avg_profitability * 100).toFixed(1) + "%"}</span>
             </div>
             <div>
               <span className="text-[10px] text-slate-500 block uppercase">Total Borrowings</span>
-              <span className="font-bold text-slate-100">₹{company_info.current_borrowings.toLocaleString()} Cr</span>
+              <span className="font-bold text-slate-100">{company_info.current_borrowings === null ? "Unavailable" : "₹" + company_info.current_borrowings.toLocaleString() + " Cr"}</span>
             </div>
             <div>
               <span className="text-[10px] text-slate-500 block uppercase">Panel Span</span>

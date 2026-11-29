@@ -1377,6 +1377,9 @@ def solve_implied_reverse_dcf_growth(
     target_ev within <= 0.05% tolerance.
     Returns (implied_growth_pct, recomputed_ev_cr, inversion_verified).
     """
+    if projection_years <= 0 or projection_years > 30:
+        raise ValueError(f"projection_years must be strictly between 1 and 30, got {projection_years}")
+
     wacc = wacc_pct / 100.0
     g_term = terminal_growth_pct / 100.0
 
