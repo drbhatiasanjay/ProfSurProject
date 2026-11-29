@@ -202,10 +202,12 @@ class TestFastApiSchemaEndpoints:
         resp = client.get("/api/pre-ipo/market-status")
         assert resp.status_code == 200
         data = resp.json()
-        active_offer = data.get("activeOffer", {})
-        ledger = active_offer.get("provenanceLedger", [])
+        active_offer = data["offer"]
+        ledger = active_offer["provenanceLedger"]
+        assert ledger == data["provenanceLedger"]
         assert len(ledger) == 84
 
-        summary = active_offer.get("provenanceSummary", {})
+        summary = active_offer["provenanceSummary"]
+        assert summary == data["provenanceSummary"]
         assert summary.get("totalCount") == 84
         assert summary.get("foundCount") + summary.get("notFoundCount") + summary.get("reconfirmCount") == 84

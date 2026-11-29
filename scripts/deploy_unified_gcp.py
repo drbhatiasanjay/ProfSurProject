@@ -824,6 +824,8 @@ def main() -> int:
     }
     print(f"[version] Resolved fresh release: {telemetry['bundle']['release_id']} (rev suffix: {rev_suffix})")
 
+    shutil.copy2(repo_root / "config" / "unified.Dockerfile", args.stage_dir / "Dockerfile")
+    shutil.copy2(repo_root / "config" / "unified-runtime-requirements.txt", args.stage_dir)
     preflight(project, args.profsur_candidate, args.yash_candidate, args.stage_dir, args.yash_valuation_db, skip_deploy=args.skip_deploy)
     build_frontends(args.profsur_candidate, args.yash_candidate, version_env=version_env)
     stage_bundle(
