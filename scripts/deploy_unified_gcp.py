@@ -777,12 +777,13 @@ def main() -> int:
 
     # Resolve release telemetry and dynamic DNS-safe revision suffix
     from datetime import datetime, timezone
-    from models.version_telemetry import get_version_telemetry, get_git_commit
+    from models.version_telemetry import get_version_telemetry
     now_utc = datetime.now(timezone.utc)
-    profsur_commit = get_git_commit(repo_root)
-    rev_suffix = f"r{now_utc.strftime('%Y%m%d-%H%M%S')}-{profsur_commit[:8]}"
+    rev_suffix = f"r{now_utc.strftime('%Y%m%d-%H%M%S')}-{profsur_head[:8]}"
 
     telemetry = get_version_telemetry(yash_commit=yash_commit)
+    telemetry["modules"]["profsur"]["commit"] = profsur_head
+    telemetry["modules"]["kg"]["commit"] = profsur_head
     telemetry["bundle"]["revision_suffix"] = rev_suffix
     telemetry["bundle"]["built_at_utc"] = now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
     telemetry["bundle"]["environment"] = "local" if args.skip_deploy else "production"
@@ -813,6 +814,11 @@ def main() -> int:
         fast_mode=args.fast,
     )
     require_reviewed_yash_source(yash_source, yash_commit)
+    if (
+        subprocess.check_output([*git, "rev-parse", "HEAD"], text=True, timeout=15).strip() != profsur_head
+        or subprocess.check_output([*git, "status", "--porcelain"], text=True, timeout=30).strip()
+    ):
+        raise RuntimeError("ProfSur source changed during unified staging.")
     verify_staged_yash_source(yash_source, args.stage_dir / "yash224_app", repo_root / "models")
     verify_staged_frontend(
         args.profsur_candidate / "frontend-react" / "dist", args.stage_dir / "www" / "root"
