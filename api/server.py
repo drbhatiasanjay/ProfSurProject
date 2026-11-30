@@ -177,8 +177,19 @@ class RegisterRequest(BaseModel):
     email: str
     phone: str = "+910000000000"
 
+def _set_gateway_session_cookie(request: Request, response: Response, token: str) -> None:
+    response.set_cookie(
+        "profsur_gateway_session",
+        token,
+        max_age=_auth.SESSION_TTL_SECONDS,
+        httponly=True,
+        secure=request.url.hostname not in {"localhost", "127.0.0.1", "::1"},
+        samesite="strict",
+    )
+
+
 @app.post("/api/auth/login")
-def api_auth_login(payload: LoginRequest):
+def api_auth_login(payload: LoginRequest, request: Request, response: Response):
     """
     Authenticates user credentials against SQLite auth_users using native cost-12 bcrypt.
     Issues a cryptographically secure 24-hour session token into auth_sessions.
@@ -188,6 +199,7 @@ def api_auth_login(payload: LoginRequest):
         raise HTTPException(status_code=401, detail="Invalid username or password, or account is locked.")
     
     token = _auth.create_session(user["id"])
+    _set_gateway_session_cookie(request, response, token)
     return {
         "success": True,
         "token": token,
@@ -201,13 +213,16 @@ def api_auth_login(payload: LoginRequest):
     }
 
 @app.get("/api/auth/session")
-def api_auth_session(token: str = Query(..., description="Cryptographically secure session token")):
+def api_auth_session(request: Request, response: Response, token: str = Query(..., description="Cryptographically secure session token")):
     """
     Validates active session token and returns current authenticated user profile.
     """
     user = _auth.get_session_user(token)
     if not user:
         return {"authenticated": False, "user": None}
+
+    if request.cookies.get("profsur_gateway_session") != token:
+        _set_gateway_session_cookie(request, response, token)
     
     return {
         "authenticated": True,
@@ -220,12 +235,26 @@ def api_auth_session(token: str = Query(..., description="Cryptographically secu
         }
     }
 
+@app.get("/api/auth/gateway-session", include_in_schema=False)
+def api_gateway_session(request: Request) -> Response:
+    """Validate the unified proxy's same-origin session cookie."""
+    if request.headers.get("sec-fetch-site") in {"cross-site", "same-site"}:
+        return Response(status_code=403, headers={"Cache-Control": "no-store"})
+    token = request.cookies.get("profsur_gateway_session")
+    if not token or not _auth.get_session_user(token):
+        return Response(status_code=401, headers={"Cache-Control": "no-store"})
+    return Response(status_code=204, headers={"Cache-Control": "no-store"})
+
+
 @app.post("/api/auth/logout")
-def api_auth_logout(payload: LogoutRequest):
+def api_auth_logout(payload: LogoutRequest, request: Request, response: Response):
     """
     Revokes the active session token from auth_sessions.
     """
     _auth.revoke_session(payload.token)
+    cookie_token = request.cookies.get("profsur_gateway_session")
+    if cookie_token == payload.token:
+        response.delete_cookie("profsur_gateway_session")
     return {"success": True, "message": "Session revoked successfully."}
 
 @app.post("/api/auth/register")

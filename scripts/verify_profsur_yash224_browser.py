@@ -86,6 +86,22 @@ def verify(args) -> bool:
             channel=args.channel if args.channel != "default" else None,
         )
 
+        if args.verify_gateway_access:
+            anonymous = playwright.request.new_context(base_url=args.url)
+            try:
+                routes = (
+                    ("GET", "/api/pre-ipo/offline/documents"),
+                    ("POST", "/api/pre-ipo/offline/upload"),
+                    ("POST", f"/api/v1/pre-ipo/{args.deal_id}/peer-nse/refresh"),
+                    ("GET", "/api/pre-ipo/kg/sections"),
+                    ("GET", "/api/v1/export/excel"),
+                )
+                for method, path in routes:
+                    response = anonymous.fetch(path, method=method, max_redirects=0)
+                    assert response.status == 401, f"{method} {path} returned {response.status} without sign-in"
+            finally:
+                anonymous.dispose()
+
         context_kwargs = {
             "viewport": {"width": 1440, "height": 960},
             "accept_downloads": True,
@@ -116,6 +132,13 @@ def verify(args) -> bool:
             login.locator("input[type='password']").fill(password)
             login.locator("button[type='submit']").click()
             expect(user_input.first).to_be_hidden()
+
+        if args.verify_gateway_access:
+            documents = f"{args.url.rstrip('/')}/api/pre-ipo/offline/documents"
+            response_body(page.request.get(documents))
+            cross_site = page.request.get(documents, headers={"Sec-Fetch-Site": "same-site"})
+            assert cross_site.status == 403, "Sibling-origin request reached the protected API"
+            results["00_gateway_access"] = {"status": "passed", "detail": {"protected_routes": len(routes)}}
 
         version = response_body(page.request.get(f"{args.url.rstrip('/')}/api/version"))
         profsur_git = version["modules"]["profsur"]["commit"]
@@ -531,6 +554,8 @@ def main():
     parser.add_argument("--deal-id", default="SWIGGY", help="Expected issuer identifier in Yash224 API paths")
     parser.add_argument("--defer-successful-excel", action="store_true",
                         help="Record the separately tracked positive Excel acceptance as deferred")
+    parser.add_argument("--verify-gateway-access", action="store_true",
+                        help="Verify the unified gateway's signed-out and signed-in contract")
     parser.add_argument("--expected-profsur-commit", required=True)
     parser.add_argument("--expected-yash-commit", required=True)
     parser.add_argument("--expected-filing-margin", help="Required net profit margin for the reviewed filing pilot")

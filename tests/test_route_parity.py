@@ -93,6 +93,8 @@ def test_nginx_production_parity():
             content,
         )
         assert len(blocks) == 1, f"Expected one Nginx location for {prefix}/ in {nginx_path}"
+        if "target" in production and prefix != "/api":
+            assert "auth_request /_profsur_gateway_session;" in blocks[0], f"Missing session gate for {prefix}/"
         for directive, value in directives.items():
             assert re.search(
                 rf"(?m)^\s*{directive}\s+{re.escape(value)}\s*;", blocks[0]

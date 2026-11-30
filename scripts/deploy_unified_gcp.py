@@ -553,35 +553,24 @@ def deploy_cloud_run(
 
 def smoke_test(base_url: str) -> None:
     print(f"[5/6] Running HTTP + Playwright smoke tests against {base_url}...", flush=True)
-    endpoints = [
-        "/",
-        "/pre-ipo/",
-        "/api/pre-ipo/foundations/HCCH",
-        "/api/pre-ipo/econometrics/SWIGGY",
-        "/api/pre-ipo/econometrics/NTPCGREEN",
-        "/api/pre-ipo/offline/documents",
-        "/api/pre-ipo/kg/sections",
-    ]
-    for path in endpoints:
+    for path, expected in (
+        ("/", 200),
+        ("/pre-ipo/", 200),
+        ("/api/version", 200),
+        ("/api/pre-ipo/offline/documents", 401),
+        ("/api/v1/pre-ipo/SWIGGY/peer-nse", 401),
+        ("/api/pre-ipo/kg/sections", 401),
+        ("/api/v1/export/excel", 401),
+    ):
         url = f"{base_url.rstrip('/')}{path}"
         try:
-            req = urllib.request.Request(
-                url,
-                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
-            )
-            with urllib.request.urlopen(req, timeout=45) as resp:
-                if resp.status != 200:
-                    raise RuntimeError(f"Smoke check failed: {url} returned HTTP {resp.status}")
-                body = resp.read(200).decode("utf-8", errors="replace")
-                print(f"  OK HTTP {resp.status} {path} ({body[:60]!r})")
+            with urllib.request.urlopen(url, timeout=45) as response:
+                status = response.status
         except urllib.error.HTTPError as exc:
-            if path == "/api/pre-ipo/foundations/HCCH" and exc.code == 422:
-                payload = json.loads(exc.read())
-                detail = payload.get("detail") if isinstance(payload, dict) else None
-                if isinstance(detail, dict) and detail.get("code") == "FOUNDATIONS_EVIDENCE_UNAVAILABLE":
-                    print(f"  OK HTTP 422 {path} (document evidence required)")
-                    continue
-            raise RuntimeError(f"Smoke check failed: {url} returned HTTP {exc.code}") from exc
+            status = exc.code
+        if status != expected:
+            raise RuntimeError(f"Smoke check failed: {path} returned HTTP {status}, expected {expected}")
+        print(f"  OK HTTP {status} {path}")
 
     from playwright.sync_api import sync_playwright
 
@@ -806,6 +795,7 @@ def main() -> int:
     print(f"[version] Resolved fresh release: {telemetry['bundle']['release_id']} (rev suffix: {rev_suffix})")
 
     shutil.copy2(repo_root / "config" / "unified.Dockerfile", args.stage_dir / "Dockerfile")
+    shutil.copy2(repo_root / "config" / "unified.nginx.conf", args.stage_dir / "nginx.conf")
     shutil.copy2(repo_root / "config" / "unified-runtime-requirements.txt", args.stage_dir)
     preflight(project, args.profsur_candidate, args.yash_candidate, args.stage_dir, args.yash_valuation_db, skip_deploy=args.skip_deploy)
     stage_shared_ui(args.shared_ui_source, args.yash_candidate / "frontend", args.shared_ui_sha256)
