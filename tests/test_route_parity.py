@@ -5,6 +5,7 @@ Prevents architectural drift between Local Development and GCP Cloud Run.
 """
 
 import json
+import os
 import re
 from pathlib import Path
 import pytest
@@ -64,21 +65,35 @@ def test_vite_proxy_parity():
     assert "spaFallbackGuard" in content or "502" in content
 
 def test_nginx_production_parity():
-    paths = resolve_platform_paths()
-    nginx_path = paths["unified_stage_dir"] / "nginx.conf"
-    if not nginx_path.exists():
-        pytest.skip(f"Nginx unified config not found at {nginx_path}")
+    repo_root = get_repo_root()
+    explicit_nginx = os.environ.get("PROFSUR_STAGED_NGINX")
+    if explicit_nginx is None:
+        nginx_path = resolve_platform_paths()["unified_stage_dir"] / "nginx.conf"
+        if not nginx_path.is_file():
+            pytest.skip(f"No staged Nginx config at {nginx_path}")
+    else:
+        nginx_path = Path(explicit_nginx)
+        assert nginx_path.is_file(), f"Missing release Nginx config: {nginx_path}"
 
+    manifest = json.loads((repo_root / "config" / "routes.json").read_text(encoding="utf-8"))
     content = nginx_path.read_text(encoding="utf-8")
+    for route in manifest["routes"]:
+        prefix = route["prefix"]
+        production = route["production"]
+        if "target" in production:
+            directives = {"proxy_pass": production["target"]}
+        elif "alias" in production:
+            directives = {name: production[name] for name in ("alias", "index", "try_files")}
+        else:
+            continue
 
-    # Assert locations exist in nginx.conf
-    assert "location /api/pre-ipo/kg/" in content
-    assert "location /api/pre-ipo/" in content
-    assert "location /api/v1/pre-ipo/" in content
-    assert "location /api/v1/export/" in content
-    assert "location /api/" in content
-    assert "location ^~ /pre-ipo/" in content
-
-    # Assert proxy targets
-    assert "proxy_pass http://127.0.0.1:8000;" in content
-    assert "proxy_pass http://127.0.0.1:8011;" in content
+        modifier = r"\^~\s+" if "alias" in production else r"(?:\^~\s+)?"
+        blocks = re.findall(
+            rf"(?m)^\s*location\s+{modifier}{re.escape(prefix)}/\s*\{{([^{{}}]*)\}}",
+            content,
+        )
+        assert len(blocks) == 1, f"Expected one Nginx location for {prefix}/ in {nginx_path}"
+        for directive, value in directives.items():
+            assert re.search(
+                rf"(?m)^\s*{directive}\s+{re.escape(value)}\s*;", blocks[0]
+            ), f"Expected {directive} {value} for {prefix}/ in {nginx_path}"

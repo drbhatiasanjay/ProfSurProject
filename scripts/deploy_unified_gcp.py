@@ -320,10 +320,13 @@ def preflight(
     # Validate route parity contract between config/routes.json, vite.config.ts, and nginx.conf
     repo_root = get_repo_root()
     parity_manifest = repo_root / "config" / "routes.json"
-    if parity_manifest.exists():
+    if not parity_manifest.is_file():
+        raise FileNotFoundError(f"Missing canonical routing manifest: {parity_manifest}")
+    else:
         parity_check = subprocess.run(
             [sys.executable, "-m", "pytest", "tests/test_route_parity.py", "-q"],
             cwd=str(repo_root),
+            env={**os.environ, "PROFSUR_STAGED_NGINX": str((stage_dir / "nginx.conf").resolve())},
             capture_output=True,
             text=True,
         )
