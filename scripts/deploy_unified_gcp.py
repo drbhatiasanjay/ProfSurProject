@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import filecmp
 import json
+from hashlib import sha256
 import os
 import re
 import shutil
@@ -121,57 +122,8 @@ def sync_yash_to_candidate(yash_src: Path, cand_dst: Path) -> None:
     if yash_fe_tests.exists():
         sync_dir(yash_fe_tests, cand_fe_tests)
 
-    # 2b. Sync matching build configuration, lockfile, and shared UI dependency
-    for config_name in ("vite.config.ts", "tsconfig.json"):
-        src_cfg = yash_src / "frontend" / config_name
-        dst_cfg = cand_dst / "frontend" / config_name
-        if src_cfg.exists():
-            shutil.copy2(src_cfg, dst_cfg)
-            print(f"  [build-cfg] Staged {config_name} from Yash224")
-
-    # Ensure candidate vite.config.ts has @shared/terminal-ui alias and deduplicated react resolved relative to candidate location
-    cand_vite_cfg = cand_dst / "frontend" / "vite.config.ts"
-    if cand_vite_cfg.exists():
-        cfg_txt = cand_vite_cfg.read_text(encoding="utf-8")
-        if "@shared/terminal-ui" not in cfg_txt:
-            if "fileURLToPath" not in cfg_txt:
-                cfg_txt = "import { fileURLToPath, URL } from 'node:url';\n" + cfg_txt
-            alias_block = """  resolve: {
-    alias: {
-      '@shared/terminal-ui': fileURLToPath(new URL('../../../shared-terminal-ui/src', import.meta.url)),
-      'react': fileURLToPath(new URL('./node_modules/react', import.meta.url)),
-      'react-dom': fileURLToPath(new URL('./node_modules/react-dom', import.meta.url)),
-    },
-    dedupe: ['react', 'react-dom'],
-  },
-"""
-            cfg_txt = cfg_txt.replace("plugins: [", alias_block + "  plugins: [")
-            cand_vite_cfg.write_text(cfg_txt, encoding="utf-8")
-        else:
-            cfg_txt = cfg_txt.replace("URL('../../shared-terminal-ui/src'", "URL('../../../shared-terminal-ui/src'")
-            if not re.search(r"^\s*(?:react|'react'|\"react\"):", cfg_txt, re.MULTILINE):
-                react_alias = """      'react': fileURLToPath(new URL('./node_modules/react', import.meta.url)),
-      'react-dom': fileURLToPath(new URL('./node_modules/react-dom', import.meta.url)),
-    },
-    dedupe: ['react', 'react-dom'],"""
-                cfg_txt = cfg_txt.replace("    },\n  },", react_alias + "\n  },", 1)
-            cand_vite_cfg.write_text(cfg_txt, encoding="utf-8")
-        print("  [build-cfg] Verified @shared/terminal-ui & react deduplication in candidate vite.config.ts")
-
-    cand_tsconfig = cand_dst / "frontend" / "tsconfig.json"
-    if cand_tsconfig.exists():
-        ts_txt = cand_tsconfig.read_text(encoding="utf-8")
-        if '"paths"' not in ts_txt:
-            paths_block = """    "paths": {
-      "@shared/terminal-ui": ["../../../shared-terminal-ui/src/index.ts"],
-      "@shared/terminal-ui/*": ["../../../shared-terminal-ui/src/*"]
-    },
-"""
-            ts_txt = ts_txt.replace('"jsx": "react-jsx",', '"jsx": "react-jsx",\n' + paths_block)
-        else:
-            ts_txt = ts_txt.replace('"../../shared-terminal-ui', '"../../../shared-terminal-ui')
-        cand_tsconfig.write_text(ts_txt, encoding="utf-8")
-        print("  [build-cfg] Verified @shared/terminal-ui paths in candidate tsconfig.json")
+    for name in ("package.json", "package-lock.json", "vite.config.ts", "tsconfig.json", "index.html"):
+        shutil.copy2(yash_fe_src.parent / name, cand_fe_src.parent / name)
 
     # 3. Ensure HeaderTicker.tsx has the clean dynamic gateway link with zero hardcoded URLs
     ticker_file = cand_fe_src / "components" / "HeaderTicker.tsx"
@@ -379,61 +331,14 @@ def preflight(
             raise RuntimeError(f"Route parity contract verification failed:\n{parity_check.stdout}\n{parity_check.stderr}")
         print("  OK Local/Production route parity contract verified.")
 
-    auth = subprocess.run(
-        [GCLOUD_BIN, "auth", "print-access-token", "--project", project],
-        capture_output=True,
-        text=True,
-    )
-    if auth.returncode != 0 or not auth.stdout.strip():
-        if skip_deploy:
-            print("  [warning] gcloud auth check skipped in --skip-deploy local staging mode.")
-        else:
-            raise RuntimeError(
-                "gcloud credentials expired or missing. Run `gcloud auth login` and retry."
-            )
-
-    # Verify and ensure Cloud Build Service Account IAM permissions for Cloud Run deployment
     if not skip_deploy:
-        try:
-            pnum_res = subprocess.run(
-                [GCLOUD_BIN, "projects", "describe", project, "--format=value(projectNumber)"],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            pnum = pnum_res.stdout.strip()
-            if pnum:
-                cb_sa = f"{pnum}@cloudbuild.gserviceaccount.com"
-                print(f"  [iam-check] Verifying Cloud Build SA: {cb_sa}...", flush=True)
-                subprocess.run(
-                    [
-                        GCLOUD_BIN, "projects", "add-iam-policy-binding", project,
-                        f"--member=serviceAccount:{cb_sa}",
-                        "--role=roles/run.admin",
-                        "--quiet",
-                    ],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
-                subprocess.run(
-                    [
-                        GCLOUD_BIN, "iam", "service-accounts", "add-iam-policy-binding",
-                        f"{pnum}-compute@developer.gserviceaccount.com",
-                        f"--member=serviceAccount:{cb_sa}",
-                        "--role=roles/iam.serviceAccountUser",
-                        f"--project={project}",
-                        "--quiet",
-                    ],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
-                print("  [iam-check] Cloud Build IAM verified (roles/run.admin, roles/iam.serviceAccountUser).", flush=True)
-        except Exception as exc:
-            print(f"  [iam-check] Notice: IAM verification skipped ({exc}). Proceeding.", flush=True)
-    else:
-        print("  [iam-check] IAM verification skipped in --skip-deploy local staging mode.", flush=True)
+        auth = subprocess.run(
+            [GCLOUD_BIN, "auth", "print-access-token", "--project", project],
+            capture_output=True,
+            text=True,
+        )
+        if auth.returncode != 0 or not auth.stdout.strip():
+            raise RuntimeError("gcloud credentials expired or missing. Run gcloud auth login and retry.")
 
     # Run Yash224 view gate unit tests
     test_file = yash_candidate / "frontend" / "tests" / "researchViewGate.test.mjs"
@@ -445,11 +350,44 @@ def preflight(
         )
 
 
+def shared_ui_sha256(source: Path) -> str:
+    """Hash the staged manifest and source tree in path order."""
+    if not (source / "package.json").is_file() or not (source / "src" / "index.ts").is_file():
+        raise ValueError(f"Missing shared terminal UI package inputs: {source}")
+    digest = sha256()
+    files = [source / "package.json", *(item for item in (source / "src").rglob("*") if item.is_file())]
+    for file in sorted(files, key=lambda item: item.relative_to(source).as_posix()):
+        digest.update(file.relative_to(source).as_posix().encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(sha256(file.read_bytes()).digest())
+    return digest.hexdigest()
+
+
+def stage_shared_ui(source: Path, frontend: Path, expected_sha256: str) -> None:
+    if shared_ui_sha256(source) != expected_sha256.lower():
+        raise ValueError("Shared terminal UI does not match the reviewed SHA-256.")
+    root = frontend.resolve()
+    package = root / "node_modules" / "@shared" / "terminal-ui"
+    if package.resolve() != package:
+        raise ValueError("Shared terminal UI needs private candidate dependencies.")
+    if not package.exists():
+        package.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(source / "src", package / "src")
+        shutil.copy2(source / "package.json", package / "package.json")
+    if shared_ui_sha256(package) != expected_sha256.lower():
+        raise ValueError("Staged shared terminal UI differs from the reviewed package. Use a fresh stage.")
+    print(f"  OK shared terminal UI: {expected_sha256.lower()} [{package}]")
+
+
 def build_frontends(
     profsur_candidate: Path,
     yash_candidate: Path,
     version_env: dict[str, str] | None = None,
 ) -> None:
+    for frontend in (profsur_candidate / "frontend-react", yash_candidate / "frontend"):
+        dependencies = frontend.resolve() / "node_modules"
+        if not dependencies.is_dir() or dependencies.resolve() != dependencies:
+            raise ValueError(f"Install private frontend dependencies in {dependencies}")
     print("[2/6] Building ProfSur (/) and Yash224 (/pre-ipo/) frontends in parallel...", flush=True)
     import concurrent.futures
 
@@ -598,7 +536,6 @@ def deploy_cloud_run(
             "2Gi",
             "--cpu",
             "2",
-            "--allow-unauthenticated",
             "--quiet",
         ]
         if rev_suffix:
@@ -694,7 +631,7 @@ def require_reviewed_yash_source(source: Path, expected_commit: str) -> str:
                 *git, "status", "--porcelain", "--untracked-files=all", "--",
                 "api", "models", "backend_engine", "data", "frontend/src", "frontend/tests",
                 "frontend/vite.config.ts", "frontend/tsconfig.json", "frontend/package.json",
-                "frontend/package-lock.json",
+                "frontend/package-lock.json", "frontend/index.html",
             ],
             text=True,
             timeout=30,
@@ -772,6 +709,9 @@ def main() -> int:
         required=not os.environ.get("YASH224_EXPECTED_COMMIT"),
         help="Full reviewed Yash224 Git commit hash",
     )
+    parser.add_argument("--profsur-commit", required=True)
+    parser.add_argument("--shared-ui-source", type=Path, required=True)
+    parser.add_argument("--shared-ui-sha256", required=True)
     parser.add_argument("--stage-dir", type=Path, default=paths["unified_stage_dir"])
     parser.add_argument("--yash-valuation-db", type=Path, default=paths["yash_valuation_db"])
     parser.add_argument("--sync-yash", action="store_true", default=True, help="Sync Yash224 to candidate first")
@@ -785,16 +725,42 @@ def main() -> int:
     args = parser.parse_args()
     if args.fast and not args.skip_deploy:
         parser.error("Live releases require the full staged inputs. Use --full for deployment.")
+    if not args.skip_deploy and not args.canary_only:
+        parser.error("Unified deployment requires --full --canary-only.")
     if not args.sync_yash:
         parser.error("The reviewed build requires syncing Yash224 from the selected source.")
     yash_source = args.yash_source.resolve()
     try:
         yash_commit = require_reviewed_yash_source(yash_source, args.yash_commit)
+        git = ["git", "--no-optional-locks", "-C", str(repo_root)]
+        profsur_head = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True, timeout=15).strip()
+        if profsur_head.lower() != args.profsur_commit.lower():
+            raise ValueError(f"ProfSur source is at {profsur_head}. Expected {args.profsur_commit}.")
+        if subprocess.check_output([*git, "status", "--porcelain"], text=True, timeout=30).strip():
+            raise ValueError("ProfSur source must be clean for a pinned unified release.")
+        candidates = [path.resolve() for path in (args.profsur_candidate, args.yash_candidate, args.stage_dir)]
+        for index, candidate in enumerate(candidates):
+            if any(candidate.is_relative_to(other) or other.is_relative_to(candidate) for other in candidates[:index]):
+                raise ValueError("ProfSur, Yash224 and bundle staging directories must be separate.")
+
+            for source in (repo_root.resolve(), yash_source):
+                if candidate.resolve().is_relative_to(source) or source.is_relative_to(candidate.resolve()):
+                    raise ValueError("Release staging paths must be separate from both source checkouts.")
+        if shared_ui_sha256(args.shared_ui_source) != args.shared_ui_sha256.lower():
+            raise ValueError("Shared terminal UI does not match the reviewed SHA-256.")
     except ValueError as exc:
         parser.error(str(exc))
 
     project = resolve_gcp_project(args.project)
     region = resolve_gcp_region(args.region)
+
+    if args.service != "profsur-yash224-unified":
+        parser.error("The unified release must target profsur-yash224-unified.")
+    if not args.skip_deploy:
+        run(
+            [GCLOUD_BIN, "run", "services", "describe", args.service,
+             "--project", project, "--region", region, "--format=value(metadata.name)"]
+        )
 
     print(f"Deploying Unified Service: {args.service}")
     print(f"Target Project: {project} | Region: {region}")
@@ -819,7 +785,8 @@ def main() -> int:
     telemetry = get_version_telemetry(yash_commit=yash_commit)
     telemetry["bundle"]["revision_suffix"] = rev_suffix
     telemetry["bundle"]["built_at_utc"] = now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
-    telemetry["bundle"]["environment"] = "production"
+    telemetry["bundle"]["environment"] = "local" if args.skip_deploy else "production"
+    telemetry["bundle"]["shared_ui_sha256"] = args.shared_ui_sha256.lower()
 
     version_env = {
         "VITE_APP_ENV": "production",
@@ -835,6 +802,7 @@ def main() -> int:
     shutil.copy2(repo_root / "config" / "unified.Dockerfile", args.stage_dir / "Dockerfile")
     shutil.copy2(repo_root / "config" / "unified-runtime-requirements.txt", args.stage_dir)
     preflight(project, args.profsur_candidate, args.yash_candidate, args.stage_dir, args.yash_valuation_db, skip_deploy=args.skip_deploy)
+    stage_shared_ui(args.shared_ui_source, args.yash_candidate / "frontend", args.shared_ui_sha256)
     build_frontends(args.profsur_candidate, args.yash_candidate, version_env=version_env)
     stage_bundle(
         args.stage_dir,
