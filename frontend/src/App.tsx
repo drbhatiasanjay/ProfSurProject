@@ -411,7 +411,7 @@ export const App: React.FC = () => {
                 {/* Edge-to-Edge Responsive Graph Canvas */}
                 <div className="flex-1 min-h-[780px] w-full flex flex-col">
                   <TerminalErrorBoundary fallbackTitle="FIBO Knowledge Graph Studio">
-                    <KnowledgeGraphStudioVault offer={offer} />
+                    <KnowledgeGraphStudioVault issuerSymbol={selectedSymbol} />
                   </TerminalErrorBoundary>
                 </div>
               </div>

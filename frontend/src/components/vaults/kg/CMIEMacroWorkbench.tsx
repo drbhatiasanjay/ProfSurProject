@@ -75,6 +75,11 @@ export const CMIEMacroWorkbench: React.FC<CMIEMacroWorkbenchProps> = ({
       </div>
 
       <div className="p-6 space-y-6">
+        {!cmieData && !shockResult && !anchorCliff && (
+          <p role="status" className="text-sm text-amber-200">
+            NOT_CALCULATED · Peer multiples, macro sensitivities and lock-in pressure require verified issuer inputs.
+          </p>
+        )}
         {/* Section 1: Peer Multiples Grid */}
         {cmieData && Array.isArray(cmieData.peers) && cmieData.peers.length > 0 && (
           <div className="space-y-3">
@@ -84,7 +89,7 @@ export const CMIEMacroWorkbench: React.FC<CMIEMacroWorkbenchProps> = ({
                 <span>CMIE Prowess Peer Multiples Comparison</span>
               </h4>
               <span className="text-[11px] text-slate-400 font-mono">
-                Target Ask: <strong className="text-emerald-400">{cmieData.issuer?.target_ipo_multiple ?? '24.5'}x EV/EBITDA</strong> (Implied P/E {cmieData.issuer?.implied_pe ?? '41.2'}x)
+                Target Ask: <strong className="text-emerald-400">{cmieData.issuer?.target_ipo_multiple ?? 'Unavailable'}x EV/EBITDA</strong> (Implied P/E {cmieData.issuer?.implied_pe ?? 'Unavailable'}x)
               </span>
             </div>
 
@@ -145,8 +150,7 @@ export const CMIEMacroWorkbench: React.FC<CMIEMacroWorkbenchProps> = ({
             <div className="p-3.5 rounded-xl bg-indigo-950/30 border border-indigo-900/50 flex items-start space-x-3">
               <span className="text-base">💡</span>
               <p className="text-xs text-indigo-200 leading-relaxed font-sans">
-                {cmieData.relative_spread?.analytical_verdict ??
-                  "HCCB's ask multiple benchmarked against peer universe. Normalized discount reflects franchise tenure, asset age, and working capital cycle."}
+                {cmieData.relative_spread?.analytical_verdict ?? 'A sourced valuation comparison is unavailable.'}
               </p>
             </div>
           </div>

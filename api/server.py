@@ -2485,20 +2485,28 @@ def get_cmie_peers_comparison():
     """
     Returns CMIE Prowess peer data, relative valuation multiples, and ROCE differentials.
     """
-    from models.pre_ipo_cmie_macro_engine import CMIEMacroEngine
-    engine = CMIEMacroEngine()
-    return engine.get_peer_comparison()
+    raise HTTPException(
+        status_code=422,
+        detail={
+            "code": "KG_EVIDENCE_UNAVAILABLE",
+            "status": "NOT_CALCULATED",
+            "message": "Verified CMIE observations, the reviewed issuer-to-peer links, and matched valuation periods are required.",
+        },
+    )
 
 @app.post("/api/pre-ipo/kg/simulate-macro-shock")
 def simulate_macro_factor_shock(payload: MacroShockPayload):
     """
     Simulates crude pass-through to PET packaging, gross margin compression, and repo hike.
     """
-    from dataclasses import asdict
-    from models.pre_ipo_cmie_macro_engine import CMIEMacroEngine
-    engine = CMIEMacroEngine()
-    res = engine.simulate_macro_shock(payload.brent_crude_shift_usd, payload.rbi_repo_shift_bps)
-    return asdict(res)
+    raise HTTPException(
+        status_code=422,
+        detail={
+            "code": "KG_EVIDENCE_UNAVAILABLE",
+            "status": "NOT_CALCULATED",
+            "message": "Verified issuer exposure, pricing assumptions, and financing inputs are required.",
+        },
+    )
 
 # =====================================================================
 # Milestone 17: Post-IPO Lifecycle Simulator & Institutional Export
@@ -2518,22 +2526,28 @@ def simulate_anchor_lockin_cliff(payload: AnchorCliffPayload):
     """
     Simulates float expansion and supply pressure at T+30 and T+90 anchor expiry.
     """
-    from dataclasses import asdict
-    from models.pre_ipo_post_ipo_simulator import PostIPOSimulator
-    sim = PostIPOSimulator()
-    res = sim.simulate_anchor_cliff(payload.fpi_momentum_share_pct, payload.dii_long_only_share_pct)
-    return asdict(res)
+    raise HTTPException(
+        status_code=422,
+        detail={
+            "code": "KG_EVIDENCE_UNAVAILABLE",
+            "status": "NOT_CALCULATED",
+            "message": "The reviewed final allocation, verified lock-in schedule, and listing date are required.",
+        },
+    )
 
 @app.post("/api/pre-ipo/kg/post-ipo/listing-discovery")
 def simulate_listing_day_price_discovery(payload: ListingDiscoveryPayload):
     """
     Simulates listing day price discovery, listing gain, and Day 1 retail flip velocity.
     """
-    from dataclasses import asdict
-    from models.pre_ipo_post_ipo_simulator import PostIPOSimulator
-    sim = PostIPOSimulator()
-    res = sim.simulate_listing_discovery(payload.gmp_inr, payload.qib_multiple, payload.retail_multiple)
-    return asdict(res)
+    raise HTTPException(
+        status_code=422,
+        detail={
+            "code": "KG_EVIDENCE_UNAVAILABLE",
+            "status": "NOT_CALCULATED",
+            "message": "Verified final offer terms and dated source-backed order-book observations are required.",
+        },
+    )
 
 @app.get("/api/pre-ipo/kg/export/w3c-turtle")
 def export_w3c_turtle(symbol: str = "HCCH"):

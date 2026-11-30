@@ -15,7 +15,6 @@ import {
 import '@xyflow/react/dist/style.css';
 
 import {
-  StatutoryOfferDetails,
   TemporalFilingVersion,
   TemporalGraphDiffResult
 } from '../../types/terminal';
@@ -173,18 +172,12 @@ const nodeTypes = {
 // Main Component: KnowledgeGraphStudioVault
 // =====================================================================
 
-interface KnowledgeGraphStudioVaultProps {
-  offer: StatutoryOfferDetails;
-  selectedSymbol?: string;
-}
-
-export const KnowledgeGraphStudioVault: React.FC<KnowledgeGraphStudioVaultProps> = ({ offer, selectedSymbol }) => {
-  const requested = (selectedSymbol ?? offer.symbol)?.toUpperCase();
-  if (requested !== 'HCCH' && requested !== 'HCCB') {
+export function KnowledgeGraphStudioVault({ issuerSymbol }: { issuerSymbol: string }) {
+  if (issuerSymbol !== 'HCCH') {
     return <p role="status">Knowledge Graph evidence is unavailable for this issuer. The indexed benchmark covers HCCH.</p>;
   }
   return <HCCHKnowledgeGraph />;
-};
+}
 
 function HCCHKnowledgeGraph() {
   const symbol = 'HCCH';
@@ -479,7 +472,7 @@ function HCCHKnowledgeGraph() {
 
           {/* In-App DRHP PDF Drawer Trigger */}
           <button
-            onClick={() => handleOpenPdfDrawer(18, 'Offer comprises an Offer for Sale of up to 997,500,000 Equity Shares', 'Section 1: Issue Details')}
+            onClick={() => handleOpenPdfDrawer(18, '', 'Section 1: Issue Details')}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-500/10 border border-blue-500/30 text-blue-300 hover:bg-blue-500/20 text-xs font-semibold transition-all shadow-sm"
           >
             <FileText className="w-3.5 h-3.5 text-blue-400" />

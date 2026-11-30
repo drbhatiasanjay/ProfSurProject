@@ -5,8 +5,19 @@ FROM ${REGION}-docker.pkg.dev/${PROJECT_ID}/cloud-run-source-deploy/profsur-yash
 WORKDIR /app
 
 COPY unified-runtime-requirements.txt /tmp/unified-runtime-requirements.txt
-RUN python -m pip install --no-cache-dir -r /tmp/unified-runtime-requirements.txt \
-    && python -c "import pyshacl"
+RUN python -m pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu \
+        "torch==2.10.0+cpu" "torchvision==0.25.0+cpu" \
+    && python -m pip install --no-cache-dir -r /tmp/unified-runtime-requirements.txt \
+    && python -c "import easyocr; import pyshacl; from docling.document_converter import DocumentConverter" \
+    && docling-tools models download --quiet --output-dir /opt/docling-models \
+        layout tableformer tableformerv2 easyocr \
+        --easyocr-lang fr --easyocr-lang de --easyocr-lang es \
+    && mkdir -p /root/.EasyOCR \
+    && ln -s /opt/docling-models/EasyOcr /root/.EasyOCR/model \
+    && test -s /root/.EasyOCR/model/craft_mlt_25k.pth \
+    && test -s /root/.EasyOCR/model/latin_g2.pth
+
+ENV DOCLING_ARTIFACTS_PATH=/opt/docling-models
 
 COPY profsur_app /app/profsur_app
 COPY yash224_app /app/yash224_app

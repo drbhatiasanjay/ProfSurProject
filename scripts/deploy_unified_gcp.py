@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import filecmp
+import json
 import os
 import re
 import shutil
@@ -282,7 +283,7 @@ def sync_yash_to_candidate(yash_src: Path, cand_dst: Path) -> None:
                 </div>
                 <div className="flex-1 min-h-[780px] w-full flex flex-col">
                   <TerminalErrorBoundary fallbackTitle="FIBO Knowledge Graph Studio">
-                    <KnowledgeGraphStudioVault offer={offer} selectedSymbol={selectedSymbol} />
+                    <KnowledgeGraphStudioVault issuerSymbol={selectedSymbol} />
                   </TerminalErrorBoundary>
                 </div>
               </div>
@@ -634,6 +635,12 @@ def smoke_test(base_url: str) -> None:
                 body = resp.read(200).decode("utf-8", errors="replace")
                 print(f"  OK HTTP {resp.status} {path} ({body[:60]!r})")
         except urllib.error.HTTPError as exc:
+            if path == "/api/pre-ipo/foundations/HCCH" and exc.code == 422:
+                payload = json.loads(exc.read())
+                detail = payload.get("detail") if isinstance(payload, dict) else None
+                if isinstance(detail, dict) and detail.get("code") == "FOUNDATIONS_EVIDENCE_UNAVAILABLE":
+                    print(f"  OK HTTP 422 {path} (document evidence required)")
+                    continue
             raise RuntimeError(f"Smoke check failed: {url} returned HTTP {exc.code}") from exc
 
     from playwright.sync_api import sync_playwright
@@ -653,8 +660,8 @@ def smoke_test(base_url: str) -> None:
         browser.close()
 
 
-def promote_traffic(project: str, region: str, service: str) -> None:
-    print(f"[6/6] Promoting 100% traffic to latest revision on {service}...", flush=True)
+def promote_traffic(project: str, region: str, service: str, revision: str) -> None:
+    print(f"[6/6] Promoting 100% traffic to {revision} on {service}...", flush=True)
     run(
         [
             GCLOUD_BIN,
@@ -662,7 +669,8 @@ def promote_traffic(project: str, region: str, service: str) -> None:
             "services",
             "update-traffic",
             service,
-            "--to-latest",
+            "--to-revisions",
+            f"{revision}=100",
             "--region",
             region,
             "--project",
@@ -772,11 +780,11 @@ def main() -> int:
     release_mode = parser.add_mutually_exclusive_group()
     release_mode.add_argument("--no-canary", action="store_true", help="Deploy directly to 100%% traffic without canary")
     release_mode.add_argument("--canary-only", action="store_true", help="Deploy a tagged revision at zero traffic")
-    parser.add_argument("--fast", action="store_true", default=True, help="Accelerated build: restore DBs from GCS in Cloud Build and use E2_HIGHCPU_8")
+    parser.add_argument("--fast", action="store_true", default=False, help="Accelerated build: restore DBs from GCS in Cloud Build and use E2_HIGHCPU_8")
     parser.add_argument("--full", action="store_false", dest="fast", help="Full slow build: upload all databases locally")
     args = parser.parse_args()
-    if args.canary_only and args.fast:
-        parser.error("--canary-only requires --full to preserve the staged database inputs.")
+    if args.fast and not args.skip_deploy:
+        parser.error("Live releases require the full staged inputs. Use --full for deployment.")
     if not args.sync_yash:
         parser.error("The reviewed build requires syncing Yash224 from the selected source.")
     yash_source = args.yash_source.resolve()
@@ -861,7 +869,7 @@ def main() -> int:
     )
     smoke_test(target_url)
     if canary and not args.canary_only and not (args.fast and (args.stage_dir / "cloudbuild.yaml").exists()):
-        promote_traffic(project, region, args.service)
+        promote_traffic(project, region, args.service, f'{args.service}-{rev_suffix}')
 
     print(f"\nSUCCESS in {time.time() - start:.1f}s -> {target_url}")
     return 0

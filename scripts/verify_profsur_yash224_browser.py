@@ -127,6 +127,26 @@ def verify(args) -> bool:
 
         page.screenshot(path=str(output / "01_gateway_landing.png"), animations="disabled")
 
+        # Verify the ProfSur workspace through the authenticated switcher.
+        cmie_launch = page.get_by_role("button", name="Launch CMIE Public Universe")
+        expect(cmie_launch).to_be_visible()
+        with page.expect_response(
+            lambda response: urlsplit(response.url).path == "/api/cmie/dashboard-charts"
+        ) as dashboard_response:
+            cmie_launch.click()
+        dashboard = response_body(dashboard_response.value)
+        assert dashboard.get("fig51_stage_profile"), "ProfSur dashboard did not return chart data"
+        expect(page.get_by_role("heading", name="Executive Portfolio Metrics")).to_be_visible()
+        profsur_screenshot = output / "00_authenticated_profsur_dashboard.png"
+        page.screenshot(path=str(profsur_screenshot), animations="disabled")
+        page.get_by_title("Switch between CMIE and Pre-IPO Workspaces").click()
+        expect(cmie_launch).to_be_visible()
+        results["00_authenticated_profsur_dashboard"] = {
+            "status": "passed",
+            "detail": "Launched ProfSur from the gateway, rendered dashboard data, and returned via Workspaces.",
+            "screenshot": profsur_screenshot.name,
+        }
+
         # Launch Pre-IPO Terminal
         print("[2/8] Launching Pre-IPO Terminal (/pre-ipo/) ...")
         launch_link = page.get_by_role("link", name=re.compile("Launch Pre-IPO Terminal", re.I))
@@ -231,16 +251,22 @@ def verify(args) -> bool:
             for label, heading in (
                 ("Sector Comparison", "Sector Comparison"),
                 ("Head-to-Head", "Head-to-Head Operating Comparison"),
+            ):
+                terminal_page.get_by_role("button", name=label, exact=True).click()
+                expect(terminal_page.get_by_role("heading", name=heading, exact=True)).to_be_visible()
+                verified.append(label)
+            terminal_page.get_by_role("button", name="Peer Compare", exact=True).click()
+            expect(terminal_page.get_by_role("button", name="IPO Valuation", exact=True)).to_have_count(0)
+            terminal_page.get_by_test_id("nav-ipo_valuation_risk").click()
+            expect(terminal_page.get_by_role("heading", name="IPO Valuation & Post-IPO Risk", exact=True)).to_be_visible()
+            expect(terminal_page.get_by_role("button", name="Peer Compare", exact=True)).to_have_count(0)
+            for label, heading in (
                 ("IPO Valuation", "WACA Step-Up"),
                 ("Post-IPO Risk", "Post-IPO Risk"),
             ):
                 terminal_page.get_by_role("button", name=label, exact=True).click()
                 expect(terminal_page.get_by_role("heading", name=heading, exact=True)).to_be_visible()
                 verified.append(label)
-            terminal_page.get_by_role("button", name="Peers & Sector", exact=True).click()
-            expect(terminal_page.get_by_role("button", name="Peer Compare", exact=True)).to_have_attribute(
-                "aria-pressed", "true"
-            )
             return {"verified_tabs": ["Peer Compare", *verified]}
 
         check("04_peer_subtabs_navigation", verify_current_subtabs)
@@ -344,14 +370,12 @@ def verify(args) -> bool:
                 terminal_page.wait_for_timeout(1500)
                 switched["HCCB"] = "Switched to HCCB (marked PENDING / Unpriced)"
 
-            # Return navigation
-            return_btn = terminal_page.locator("a[title*='Gateway'], a:has-text('Gateway'), button:has-text('Gateway')").first
-            if return_btn.is_visible():
-                return_btn.click()
-                terminal_page.wait_for_timeout(1500)
-            else:
-                terminal_page.goto(f"{args.url.rstrip('/')}/?workspace=gateway", wait_until="domcontentloaded")
-                terminal_page.wait_for_timeout(1500)
+            # Follow the actual workspace switcher and reuse the same session.
+            return_btn = terminal_page.get_by_role("link", name="Workspaces", exact=True)
+            expect(return_btn).to_be_visible()
+            return_btn.click()
+            expect(terminal_page.get_by_role("button", name="Launch CMIE Public Universe")).to_be_visible()
+            expect(terminal_page.locator("input[type='password']")).to_have_count(0)
 
             switched["return_navigation"] = "Returned to WorkspaceGateway"
             return switched
@@ -361,7 +385,7 @@ def verify(args) -> bool:
         def verify_summary_explain_export():
             terminal_page.get_by_test_id("nav-executive_summary_verdict").click()
             panels = terminal_page.get_by_label("Results by panel")
-            panels.select_option("peer_comps")
+            panels.select_option("ipo_valuation_risk")
             terminal_page.get_by_role("button", name="IPO Valuation", exact=True).click()
             terminal_page.get_by_role("button", name="Explain WACA Step-Up", exact=True).click()
             actions = terminal_page.get_by_role("group", name="Explanation actions")
@@ -416,6 +440,50 @@ def verify(args) -> bool:
 
         check("10_knowledge_graph_evidence", verify_knowledge_graph_evidence)
 
+        if args.expected_filing_margin is not None:
+            def verify_filing_margin():
+                terminal_page.reload(wait_until="domcontentloaded")
+                terminal_page.get_by_role("button", name=args.issuer, exact=True).first.click()
+                expected = args.expected_filing_margin + "%"
+                panel = terminal_page.get_by_role("region", name="Accepted issuer financial evidence")
+                margin = panel.get_by_role("region", name="Net profit margin")
+
+                for vault in ("financial_research", "executive_summary_verdict"):
+                    terminal_page.get_by_test_id(f"nav-{vault}").click()
+                    if vault == "executive_summary_verdict":
+                        terminal_page.get_by_label("Results by panel").select_option("executive_summary_verdict")
+                    with terminal_page.expect_response(
+                        lambda response: urlsplit(response.url).path.lower().endswith(f"/{args.deal_id.lower()}/financial-observations")
+                    ) as observed:
+                        panel.get_by_role("button", name="Load accepted facts").click()
+                    filing = response_body(observed.value)
+                    assert len(filing["observations"]) == 2
+                    assert [item["margin_pct"] for item in filing["net_profit_margins"]] == [args.expected_filing_margin]
+                    expect(margin.get_by_text(expected, exact=True)).to_be_visible()
+                    terminal_page.screenshot(path=str(output / f"11_pilot_{vault}.png"), animations="disabled")
+
+                margin.get_by_role("button", name="Explain result").click()
+                expect(terminal_page.get_by_text(re.compile(r"11247\.39.*" + re.escape(expected))).first).to_be_visible()
+                expect(terminal_page.get_by_text(re.compile(r"printed page 288.*printed page 288")).first).to_be_visible()
+                terminal_page.screenshot(path=str(output / "11_pilot_explain.png"), animations="disabled")
+
+                terminal_page.reload(wait_until="domcontentloaded")
+                terminal_page.get_by_role("button", name=args.issuer, exact=True).first.click()
+                terminal_page.get_by_test_id("nav-executive_summary_verdict").click()
+                terminal_page.get_by_label("Results by panel").select_option("executive_summary_verdict")
+                panel.get_by_role("button", name="Load accepted facts").click()
+                expect(margin.get_by_text(expected, exact=True)).to_be_visible()
+                terminal_page.get_by_role("button", name="Tata Tech", exact=True).first.click()
+                expect(panel.get_by_role("button", name="Load accepted facts")).to_be_visible()
+                expect(margin.get_by_text(expected, exact=True)).to_have_count(0)
+                panel.get_by_role("button", name="Load accepted facts").click()
+                expect(panel.get_by_role("status").filter(has_text="ISSUER_NOT_FOUND")).to_be_visible()
+                expect(margin.get_by_text(expected, exact=True)).to_have_count(0)
+                return {"issuer": args.deal_id, "margin": expected, "source_facts": 2, "issuer_switch_cleared": True}
+
+            check("11_reviewed_filing_margin", verify_filing_margin)
+
+
         browser.close()
 
     # Save summary report
@@ -465,6 +533,7 @@ def main():
                         help="Record the separately tracked positive Excel acceptance as deferred")
     parser.add_argument("--expected-profsur-commit", required=True)
     parser.add_argument("--expected-yash-commit", required=True)
+    parser.add_argument("--expected-filing-margin", help="Required net profit margin for the reviewed filing pilot")
     parser.add_argument("--cmie-db", type=Path, required=True)
     parser.add_argument("--valuation-db", type=Path, required=True)
     args = parser.parse_args()
