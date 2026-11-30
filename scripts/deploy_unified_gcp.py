@@ -746,6 +746,8 @@ def main() -> int:
             for source in (repo_root.resolve(), yash_source):
                 if candidate.resolve().is_relative_to(source) or source.is_relative_to(candidate.resolve()):
                     raise ValueError("Release staging paths must be separate from both source checkouts.")
+        if any((args.stage_dir / name).exists() for name in ("www", "profsur_app", "yash224_app")):
+            raise ValueError("Use a fresh bundle staging directory. Preserve earlier staged releases.")
         if shared_ui_sha256(args.shared_ui_source) != args.shared_ui_sha256.lower():
             raise ValueError("Shared terminal UI does not match the reviewed SHA-256.")
     except ValueError as exc:
