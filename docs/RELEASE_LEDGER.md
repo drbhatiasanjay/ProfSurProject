@@ -1,5 +1,28 @@
 # Unified Platform Release Ledger & Compilation Telemetry
 
+## 1 December 2026 Verified Unified Candidate & Zero-Traffic GCP Canary
+
+### Verified Container Candidate (Local)
+
+| Component | Baseline / Commit / Digest | Verified Scope |
+| --- | --- | --- |
+| ProfSurProject | `codex/profsur-unified-exec` at `baf1d81c807b41acfb7d583bc0d2d7486d6853ac` (ancestor `f4b7c903`) | 30 pytest checks passed (`test_route_parity.py`, `test_unified_yash_source.py`, `test_pre_ipo_kg_api.py`, `test_pre_ipo_kg_shacl.py`, `test_auth.py`). |
+| Pre-IPO (`Yash224`) | `codex/preipo-release-isolated` at `e9c902283eb5edad64c352c52148e12ab2725b55` (ancestor `1758603`) | 91 pytest checks passed across 11 suites; `npm run build` (`tsc && vite build`) + 3 Node TAP checks passed. |
+| Shared Terminal UI | `@shared/terminal-ui` tarball SHA-256 `001b2c57d8ddbc99cba7e93ce43435351c21a432e6fcada0240ac8defb4a3d95` | Portable `./node_modules/@shared/terminal-ui/src` resolution in `vite.config.ts` and `tsconfig.json`. |
+| Databases | `valuation.db` SHA-256 `34d110ad67a8cf94d2d854551b07d36d7ade5fd67b1a71e739c1a75539bf3937`; `capital_structure.db` SHA-256 `31bf487868d8d9a74e2d21086a522e2ff46a340b8ff42ac28351c699d70dd5b1` | Migrations `008`/`009` applied on disposable DB; 55 Swiggy financial observations (53 newly grounded + FY24 rev ₹11,247.39 cr / loss ₹2,350.243 cr / margin -20.8959%) + 6 capital flow disclosures; `TATA_TECH` linked to CMIE `248188`. |
+| E2E & Container Regression | Image `us-east1-docker.pkg.dev/tempproject-462219/cloud-run-source-deploy/profsur-yash224-unified:canary-20261201` (`v2026.12.01-1218`) | Swiggy UI catalogue: 61/174 `verified_value` (39 Track 1 + 22 Track 2), 28 `inapplicable_or_undisclosed_in_rhp`, 16 `external_provider_unavailable` (`nse.*`), 69 `missing_or_unreviewed_source`, 0 defects; Foundations/Executive Summary parity (₹44,990M gross, 175,087,863 OFS shares, ₹31,622M subtotal), Explain PNG (222,718 B), Tata Tech (14.1371% p. 278), KG (`HCCH` `SHACL VALIDATED` vs Swiggy unavailable), Waaree (1,113 native candidates, 20 Docling pages with 10 mapped attributes, replay idempotency) passed. Container Edge harness (`http://127.0.0.1:18082`) reported `REQUIRED CHECKS PASSED` (12 checks passed; `06_successful_excel_export` deferred). |
+
+### Zero-Traffic GCP Canary vs Held Production
+
+| Environment | Cloud Run Revision / Traffic | Artifact Digest / Endpoint |
+| --- | --- | --- |
+| Canary (`candidate` tag) | `profsur-yash224-unified-r20261201-122924-baf1d81c` — **0% traffic** | Index `sha256:7acd29c061a739adde3ebf1676c9af0bf70d048f10ab42e142bc4f4c3d19ef01` (revision `sha256:d7444560c97727a186f44b46556d748aaa1c0edf4d8d3066413cb8c1d4feba95`), `https://candidate---profsur-yash224-unified-qhzom2yadq-ue.a.run.app` (verified `200` on `/`, `/pre-ipo/`, `/api/version`; `401` fail-closed on protected APIs; Playwright UI passed). |
+| Production (`release-050f435` tag, Held) | `profsur-yash224-unified-r20261129-1148-050f435` — **100% traffic** | Promotion and `master` merges remain held pending explicit release authorization and resolution of open external blockers below. |
+
+Open blockers held explicitly (no fabrication or fallback): Swiggy absent from `capital_structure.db` / `CMIE_PROWESS_DX_V2024` vintage unavailable (`CMIE_VINTAGE_UNAVAILABLE`); `PRE_IPO_NSE_BRIDGE_ENDPOINT` not configured (`NO_DATA` / `X-MCP-Status: NO_VERIFIED_REFRESH`); `06_successful_excel_export` and API sign-in redesign remain deferred.
+
+Evidence paths: `C:/Users/hemas/AppData/Local/Temp/preipo-unified-release-20261201/e2e_evidence/local_e2e_report.json`, `swiggy_174_screen_results.csv`, and `container_harness/regression_summary.json`.
+
 ## 1 December 2026 local merge and release status
 
 | Component | Local verification | GCP |
