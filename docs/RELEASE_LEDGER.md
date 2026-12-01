@@ -1,5 +1,11 @@
 # Unified Platform Release Ledger & Compilation Telemetry
 
+## 1 December 2026 right-panel and econometric verification
+
+Yash224 commit 59b18f44e944a12930d5e66320d8e19fc69a28f5 was verified locally with the ProfSur gateway and Knowledge Graph overlay. The browser ran 290 screen and tab checks across seven issuers, covered all 24 sidebar destinations, all 11 Econometric Lab tabs per issuer, and all Swiggy Executive Summary selectors. HCCH Knowledge Graph validation was verified. The Econometrics API returned diagnostics for registered issuers without legacy workpapers.
+
+Swiggy had 54 populated catalogue fields out of 174 after enforcing source-definition matching. The other model inputs and provider coverage remain open. The full Yash224 Python suite passed 304 tests. The browser and API reports are in C:/Users/hemas/AppData/Local/Temp/preipo-full-right-panel-verify/right-panel-audit/. The new source changes have local verification. The previous revision entries identify the last verified GCP deployments.
+
 ## 1 December 2026 Pre-IPO defect fixes and local verification
 
 Yash224 source commit d15b5d052a0ec875ee3f5c741506e95567e2fe43 contains the reviewed fixes. The local browser used the integrated ProfSur gateway, the existing verified runtime and KG overlay, and the new Pre-IPO bundle. This run verified source integration before release packaging.
