@@ -1,0 +1,160 @@
+# Unified Platform Release Ledger & Compilation Telemetry
+
+## 1 December 2026 local merge and release status
+
+| Component | Local verification | GCP |
+| --- | --- | --- |
+| ProfSurProject | Isolated gateway login and workspace switch verified. Application build uses 5389f6c3. Three ProfSur route-parity checks passed. | Last recorded production revision is profsur-yash224-unified-r20261129-1148-050f435. |
+| Pre-IPO (Yash224) | Fixes merged locally at 1758603. Swiggy displayed 4 of 174 ledger fields. Accepted financial results loaded on first open. Reviewed offer disclosures matched Foundations and Executive Summary. RHP replay and the Waaree locator regression passed. | Candidate upload and deployment pending source-data reconciliation and database upload authorization. |
+| Knowledge Graph | Prior integrated verification checked Holdings evidence and the unavailable state for unsupported issuers. ProfSur harness commit 0ec89553 includes that verification. | No new KG revision is recorded for this merge. |
+
+The local verification gateway for this run was http://127.0.0.1:49867/. It used an isolated container with the tested frontend overlaid. The local merge is a source milestone. Full Swiggy panel parity, filings reconciliation, and verified CMIE and NSE coverage are open. Excel integrity remains deferred.
+
+Browser results are in `C:/Users/hemas/AppData/Local/Temp/preipo-catalogue-verification/swiggy-local-source-to-panel.json` and `swiggy-local-174-screen-results.csv` in the same folder. The Waaree replay is recorded in `waaree-recheck.json`.
+
+## Earlier Pre-IPO local candidate
+
+Authenticated local verification covered 640 screen and tab observations across 24 screens and eight issuer selections. The split Peer Diligence and IPO Valuation & Post-IPO Risk views passed navigation and Executive Summary checks. The Swiggy pilot showed 44,990.00 INR million in estimated gross fresh proceeds, up to 175,087,863 offer-for-sale shares, and a 31,622.00 INR million subtotal of four reviewed uses across Foundations, Executive Summary, and Explain. The Tata FY23 margin regression passed. The backend recorded 264 passes and three deferred Excel failures.
+
+This local candidate used a disposable reviewed database and a container with mounted candidate files. The production deployment entry below identifies the traffic-serving release. ProfSur full staging now checks the expected HCCH evidence refusal and explicitly identifies the revision for promotion. Production rollout awaits a pinned build, live NSE verification, and an authenticated zero-traffic canary.
+
+## Pre-IPO four-filing candidate verification
+
+Local verification on a disposable ProfSur unified candidate opened the exact uploaded filing for Tata Technologies, Waaree Energies, Foodlink, and Airpro. Peer requests stayed scoped to the selected issuer. Explicit NSE Refresh surfaced the provider gap and preserved the saved snapshot in all four cases.
+
+The candidate indexed PDF sections but lacked the Docling runtime for structured extraction. Positive accepted offer calculations, a successful live NSE refresh, complete Executive Summary result parity, and the separate Peer screens are open. The production release entry below continues to identify the traffic-serving image. This candidate run did not promote a GCP revision.
+
+Visual evidence and test results are in `outputs/ipo-filing-intake/FOUR_DOSSIER_REGRESSION.md` in the Codex Yash224 worktree.
+
+This ledger maintains the permanent, auditable record of all compilations, releases, environments (Local Development vs. GCP Cloud Run), server telemetry, and change logs across **ProfSur**, **Pre-IPO Diligence Terminal (Yash224)**, and the **FIBO Knowledge Graph Studio**.
+
+---
+
+## 1. Quick Reference: Environment Endpoints Matrix
+
+| Attribute | Local Development | GCP Cloud Run (Production) |
+| :--- | :--- | :--- |
+| **Primary Gateway** | `http://localhost:5175/` | `https://profsur-yash224-unified-qhzom2yadq-ue.a.run.app/` |
+| **ProfSur Workspace** | `http://localhost:5175/?workspace=cmie` | `https://profsur-yash224-unified-qhzom2yadq-ue.a.run.app/?workspace=cmie` |
+| **Pre-IPO Terminal** | `http://localhost:5175/pre-ipo/` (or `:5174`) | `https://profsur-yash224-unified-qhzom2yadq-ue.a.run.app/pre-ipo/` |
+| **FastAPI Backend** | `http://localhost:8000` | Port 8080 (internal container proxy) |
+| **Pre-IPO Backend** | `http://localhost:8011` | Port 8011 (internal container proxy) |
+| **Telemetry Endpoint** | `http://localhost:8000/api/version` | `https://profsur-yash224-unified-qhzom2yadq-ue.a.run.app/api/version` |
+| **Pre-IPO Telemetry** | `http://localhost:8011/api/version` | `https://profsur-yash224-unified-qhzom2yadq-ue.a.run.app/api/pre-ipo/version` |
+| **Health Check** | `http://localhost:8000/api/health` | `https://profsur-yash224-unified-qhzom2yadq-ue.a.run.app/api/health` |
+| **GCP Region** | Localhost (Windows) | `us-east1` (South Carolina) |
+| **Container Spec** | Native Windows Node.js + Python | 2 vCPU, 4 GiB RAM, 80 concurrency |
+| **Cache Policy** | Vite HMR / dev reload | `Cache-Control: no-store` on HTML; immutable 1yr on `/assets/` |
+
+---
+
+## 2. Master Compilation & Release Ledger Table
+
+| Release ID / Tag | Date & UTC Time | ProfSur Commit | Yash224 Commit | Cloud Run Revision & Live URL | SQLite Integrity (SHA-256) | Key Highlights |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **`v2026.11.27-1859`**<br>`(v4.2.0-prod)` | 2026-11-27 18:59:00 UTC | `fcdc027e` | `71739a7` | `profsur-yash224-unified-r20261127-185900-fcdc027e`<br>[Open Live Production](https://profsur-yash224-unified-qhzom2yadq-ue.a.run.app) | `b97d1126fe56...`<br>(34 Tables Verified) | 🚀 Multi-module version telemetry UI on Login & Gateway<br>🚀 100% Traffic cutover on Cloud Run with pure-POSIX canary<br>⚡ Dual-engine `/api/version` contract (ProfSur + Yash224 + KG) |
+| **`v4.2.0-rc1`** | 2026-11-27 14:16:00 UTC | `9a12c84` | `c30d92e` | `profsur-yash224-unified-00007-opt`<br>[Open Archived Gateway](https://profsur-yash224-unified-qhzom2yadq-ue.a.run.app) | `26b3e34b...`<br>(34 Tables Verified) | 🚀 Datacenter-native Cloud Build pipeline ($\le 2.5$ min)<br>🚀 Live NSE Peer Sector benchmarks & market snapshot<br>🛠️ Fixed 404 proxy rewrites on sub-path `/pre-ipo/` |
+| **`v4.1.5-unified`** | 2026-11-27 10:53:06 UTC | `6075708` | `8c14a2b` | `profsur-yash224-unified-00006-spt`<br>[Open Archived Gateway](https://profsur-yash224-unified-qhzom2yadq-ue.a.run.app) | `26b3e34b...`<br>(34 Tables Verified) | 🚀 Unified Dual-Engine Docker container (ProfSur + Yash224)<br>🛠️ Single-port 8080 routing via Nginx reverse proxy<br>⚡ GCS SQLite hydration for instant container startup |
+| **`v4.1.0-sec`** | 2026-11-26 16:45:00 UTC | `b4918e2` | `N/A` | `profsur-unified-00003-sec` | `26b3e34b...`<br>(34 Tables Verified) | 🚀 Enterprise RBAC Authentication (bcrypt 12 rounds)<br>🚀 Executive Command Gateway switch cards<br>🛠️ Mobile/Tablet viewport responsive hardening |
+| **`v4.0.0-rc1`** | 2026-11-25 12:00:00 UTC | `4e190f1` | `N/A` | `profsur-unified-00001-init` | `26b3e34b...`<br>(34 Tables Verified) | 🚀 Complete React 19 + Tailwind v4 migration from Streamlit<br>🚀 FastAPI asynchronous analytical endpoints<br>🚀 CMIE 34T capital structure SQLite database integration |
+
+---
+
+## 3. Compilation Detail Logs
+
+### Compilation `v2026.11.27-1859` (Revision `profsur-yash224-unified-r20261127-185900-fcdc027e`)
+- **Release Target:** GCP Cloud Run Production (`100% Traffic Promoted`) & Local Development
+- **UTC Timestamp:** 2026-11-27 18:59:00 UTC
+- **Git Commits:** ProfSur `fcdc027e` · Yash224 `71739a7`
+- **Module Versions:**
+  - **ProfSur Analytical Core:** `v4.2.0` (34 Tables · 4,892 Public Companies)
+  - **Pre-IPO Terminal (Yash224):** `v3.5.2` (NSE Live Peer Feeds · 12 Valuation Engines)
+  - **FIBO Knowledge Graph:** `v2.4.0` (84 Ontology Lineages · 25 Cypher Templates)
+- **Local Endpoints:**
+  - Frontend: `http://localhost:5175/` (Vite dev server)
+  - Backend: `http://localhost:8000/api/version` (FastAPI)
+  - Pre-IPO Terminal: `http://localhost:5174/` or embedded route
+- **GCP Production Endpoints:**
+  - Service URL: `https://profsur-yash224-unified-qhzom2yadq-ue.a.run.app/`
+  - Version Telemetry API: `https://profsur-yash224-unified-qhzom2yadq-ue.a.run.app/api/version`
+  - Pre-IPO Terminal: `https://profsur-yash224-unified-qhzom2yadq-ue.a.run.app/pre-ipo/`
+  - Container Image: `us-east1-docker.pkg.dev/tempproject-462219/cloud-run-source-deploy/profsur-yash224-unified:latest`
+- **🚀 New Features Added:**
+  1. **Multi-Module Telemetry Engine:** Dynamic resolution of Git commits, build timestamps, and live SQLite database SHA-256 checksums exposed via `/api/version`.
+  2. **AuthCard Stacked Telemetry Footer:** Displays environment pill (`[LOCAL DEV]` vs `[GCP CLOUD RUN]`), global release ID (`v2026.11.27-1859`), git commit hash (`rev fcdc027e`), and 3-engine stacked rows:
+     - `ProfSur CMIE Engine`: `v4.2.0 · 34T`
+     - `Pre-IPO Diligence`: `v3.5.2 · NSE Live`
+     - `FIBO Knowledge Graph`: `v2.4.0 · 84 Lineages`
+  3. **Workspace Gateway Dedicated Version Badges:**
+     - Option A Card displays `v4.2.0 · 27 Nov 2026 10:53 UTC` with DB baseline (34 Tables, SHA-256 `b97d1126fe56...`).
+     - Option B Card displays `v3.5.2 · 27 Nov 2026 20:04 UTC`.
+     - FIBO Knowledge Graph sub-panel displays `v2.4.0 · 84 Lineages · 25 Queries`.
+     - Footer telemetry pill displays `v2026.11.27-1859 · rev fcdc027e · us-east1`.
+  4. **Live Header Version Badges:** Persistent live version chips in `UnifiedTopHeader.tsx` (`PROFSUR v4.2.0`) and `HeaderTicker.tsx` (`YASH224 v3.5.2`).
+- **🛠️ Fixes & Edge Cases Addressed:**
+  1. **POSIX-Native Cloud Build Canary Smoke Test:** Replaced Python dependency inside `cloudsdktool/cloud-sdk` with pure POSIX `gcloud ... format="value(status.traffic.url)"` and `grep` pipeline.
+  2. **Statutory Smoke Test Endpoint Selection:** Routed canary smoke verification to active `/api/pre-ipo/kg/sections` endpoint instead of intentionally unverified `market-status` endpoint.
+  3. **Nginx SPA Cache Invalidation:** Injected `Cache-Control: "no-store, no-cache, must-revalidate"` headers for `index.html` and `/pre-ipo/index.html` in Nginx to eliminate stale browser caching after deployments.
+  4. **Cloud Run Revision Suffix Rule Compliance:** Implemented strict lowercase DNS-safe revision names `rYYYYMMDD-HHMMSS-<commit>` avoiding uppercase letters, periods, and collision on rapid redeploys.
+  5. **TypeScript Strict Type Invariants:** Replaced unstable Vite `define` globals with strictly typed `ImportMetaEnv` in `vite-env.d.ts` and runtime API fallback hook `useVersionTelemetry()`.
+- **⚡ Performance & Quality Improvements:**
+  1. In-memory caching for SQLite DB SHA-256 computation to avoid redundant disk I/O on repeated telemetry calls.
+  2. Zero-warning TypeScript build compliance in `frontend-react` (`npm run build` in 3.43s) and `frontend` (`npm run build` in 1.14s).
+  3. Cloud Run build and canary deploy completed in 291.6s on `E2_HIGHCPU_8`.
+
+---
+
+### Visual Verification Artifacts
+
+| Environment | Screen | Artifact Link | Key Visual Checks Verified |
+| :--- | :--- | :--- | :--- |
+| **GCP Cloud Run** | Login Screen | [live_gcp_01_login_version_telemetry.png](file:///C:/Users/hemas/.gemini/antigravity/brain/39c9b03e-6b5a-47b3-83c4-3db901ffb031/live_gcp_01_login_version_telemetry.png) | `[GCP CLOUD RUN]` teal pill, `v2026.11.27-1859`, `rev fcdc027e`, 3-engine stacked breakdown |
+| **GCP Cloud Run** | Executive Gateway | [live_gcp_02_gateway_version_telemetry.png](file:///C:/Users/hemas/.gemini/antigravity/brain/39c9b03e-6b5a-47b3-83c4-3db901ffb031/live_gcp_02_gateway_version_telemetry.png) | Option A `v4.2.0 · 27 Nov 2026 10:53 UTC`, 34 Tables, Option B `v3.5.2`, KG `v2.4.0 · 84 Lineages` |
+| **GCP Cloud Run** | Pre-IPO Terminal | [live_gcp_03_pre_ipo_terminal.png](file:///C:/Users/hemas/.gemini/antigravity/brain/39c9b03e-6b5a-47b3-83c4-3db901ffb031/live_gcp_03_pre_ipo_terminal.png) | NTPC Green Energy deal dossier, live Sankey diagram, SEBI statutory compliance |
+| **Local Dev** | Login Screen | [local_01_login_version_telemetry.png](file:///C:/Users/hemas/.gemini/antigravity/brain/39c9b03e-6b5a-47b3-83c4-3db901ffb031/local_01_login_version_telemetry.png) | `[LOCAL DEV]` amber pill, git commit hash, 3-engine stacked breakdown |
+| **Local Dev** | Executive Gateway | [local_02_gateway_version_telemetry.png](file:///C:/Users/hemas/.gemini/antigravity/brain/39c9b03e-6b5a-47b3-83c4-3db901ffb031/local_02_gateway_version_telemetry.png) | Option A `v4.2.0`, 34 Tables, Option B `v3.5.2`, KG `v2.4.0 · 84 Lineages` |
+| **Local Dev** | Pre-IPO Terminal (via Gateway) | [local_04_pre_ipo_via_gateway_click.png](file:///C:/Users/hemas/.gemini/antigravity/brain/39c9b03e-6b5a-47b3-83c4-3db901ffb031/local_04_pre_ipo_via_gateway_click.png) | Option B click launches Pre-IPO Terminal on `:5175/pre-ipo/` without login fallback |
+
+## 4. Unified release verification on 29 November 2026
+
+The v2026.11.29-1108 candidate used ProfSur runtime commit 8de4a68f and Pre-IPO commit 30f13c6. Its image digest was sha256:327415f7235cb88dc93070c70f1e2bac9b78dffc3ecfaced6773858700911675. The image remains a historical candidate. Cloud Run retained the preceding production revision at 100% traffic while the Knowledge Graph dependency was corrected.
+
+| Component | Local verification | GCP verification |
+| --- | --- | --- |
+| ProfSurProject | Authenticated gateway and Financial Research passed in Edge. The staged CMIE database matched the canonical SHA-256. Annual financial and ownership keys passed the read-only baseline checks. | Gateway and version checks passed for revision profsur-yash224-unified-r20261129-1108-8de4a68 at zero production traffic. |
+| Knowledge Graph | CI found that the image omitted PySHACL. ProfSur commit 7a43b8ea pins the validator in the shared build and CI recipe. Its focused local dependency and API regression run passed 22 tests. | The first candidate was held at zero traffic. The replacement image must demonstrate that the statutory shapes load inside the image and pass the Cloud Run smoke checks. |
+| Pre-IPO (Yash224) | Passed the authenticated checks for CMIE-first Peer Diligence, explicit NSE lookup and refresh, peer tabs, evidence and historical research, issuer switching, Executive Summary and Explain PNG. Workbook success is deferred. The unavailable workbook check passed. | Edge verified Peer Diligence, Executive Summary and Explain on the same zero-traffic candidate. Unavailable workbook generation returned HTTP 422 with EXPORT_EVIDENCE_UNAVAILABLE. |
+
+Release evidence is recorded in the workspace under outputs/unified-release-v2026.11.29-1108. The Excel follow-up is in docs/YASH224_EXCEL_EXPORT_DEFERRED_DEFECTS.md on ProfSur master. Both commits have been published. The ProfSur release-only CI guard kept the two legacy Cloud Run deploy commands out of the unified rollout.
+
+The unified gateway exposes both runtime revisions in GET /api/version. The live evidence checks use GET /api/pre-ipo/offline/documents. The older ledger's /api/health and /api/pre-ipo/version paths return 404 on the unified gateway.
+
+### Repeatable release procedure
+
+1. Use the existing scripts/deploy_unified_gcp.py with --full --skip-deploy, a new staging directory, and the explicit reviewed Yash224 worktree and Git commit. Supply a reviewed valuation snapshot and use a disposable copy of the CMIE database. Keep both source revisions recorded.
+2. Run the CMIE baseline checker and the existing ProfSur authenticated Edge verifier against the resulting image. Archive the version response and staged database hashes with the screenshots. The flag --defer-successful-excel is release-specific. Its report must still include a passing unavailable Excel assertion.
+3. Require the same image digest on the tagged Cloud Run candidate. Hold the existing production revision at 100% while verifying the gateway, both served revisions, Peer Diligence, Explain, and the Knowledge Graph statutory gate. Test that an unrelated issuer is rejected.
+4. Run the active ProfSur CI workflow, including the shared statutory graph dependency and the route contract. Promote the exact tested Cloud Run revision after required checks pass. Verify its traffic and capture production screenshots. Keep the preceding production revision in the ledger for rollback.
+
+The deploy command's --canary-only mode requires --full. The default fast path can restore database copies from GCS and can automatically promote. Use the verified image digest for an equivalent cloud rollout.
+
+
+### Production release v2026.11.29-1148
+
+The verified image is live with 100% production traffic in us-east1. [Unified platform](https://profsur-yash224-unified-qhzom2yadq-ue.a.run.app)
+
+| Component | Local Edge and build | GCP production Edge |
+| --- | --- | --- |
+| ProfSurProject | Commit 050f4351. Authenticated gateway, Financial Research and issuer navigation passed. The staged CMIE input matched the canonical SHA-256 and the read-only annual baseline check passed. | The gateway rendered and /api/version reported this release and the expected ProfSur and Pre-IPO commits. |
+| Knowledge Graph | The pinned PySHACL dependency loaded. Concurrent cold-start HTTP requests returned matching graph data and valid HCCH audit results. Edge confirmed the HCCB shortcut reaches the HCCH benchmark, another issuer shows unavailable evidence, and an injected audit failure shows unavailable with no passing badge. | The HCCH audit returned HTTP 200 and the graph displayed its validated badge. Swiggy returned HTTP 422 with KG_EVIDENCE_UNAVAILABLE and displayed the unavailable state. |
+| Pre-IPO (Yash224) | Commit 53983a74. CMIE-first Peer Diligence, explicit NSE lookup and refresh, peer subtabs, filing evidence, Executive Summary, and the Explain PNG passed. Workbook success is deferred. | The current Peer Diligence and Explain views rendered. The guarded Excel request returned HTTP 422 with EXPORT_EVIDENCE_UNAVAILABLE. |
+
+- Cloud Run revision `profsur-yash224-unified-r20261129-1148-050f435`. Previous production revision for rollback `profsur-yash224-unified-r20261127-185900-fcdc027e`.
+- Image `us-east1-docker.pkg.dev/tempproject-462219/cloud-run-source-deploy/profsur-yash224-unified@sha256:cf4095300d0934f3fdc3f03b95674708f8593405ed84a1c7f0f82fd57f635f67`. This was the same image used for local, GCP canary and GCP production verification.
+- Canonical CMIE SHA-256 `94afce3973a5302232d0c58b75401a3198d82d5b3d438cd91160280013d09ec4`. Staged valuation SQLite SHA-256 `48776b2d6cc3c5d4d9b986b3c0ae4264198932e909b2d57a9244c002e69b76e1`.
+- Nine required authenticated local checks passed. The positive workbook check was explicitly deferred. The production browser evidence covers the public gateway and terminal surfaces. [Passing ProfSur CI](https://github.com/drbhatiasanjay/ProfSurProject/actions/runs/46259289866)
+- Evidence folder `C:/Users/hemas/.codex/worktrees/yash224-evidence-methodology/Yash224/outputs/unified-release-v2026.11.29-1148` contains the local, canary and production reports and screenshots. The checked-in ProfSur automation contains the fresh-stage source checks, shared runtime dependencies, explicit canary mode, and Knowledge Graph browser regression. The rollout left the separate legacy Cloud Run deployments out of scope.
+
+#### Full workspace switching verification
+
+Edge verified the complete sequence on the exact production image running in a disposable local container. One successful login opened the gateway. Launch CMIE Public Universe rendered the ProfSur dashboard from the live dashboard-charts response. Workspaces returned to the gateway, which launched Pre-IPO. The Pre-IPO Workspaces link returned to the authenticated gateway without another login. Ten required checks passed and one positive Excel check remained deferred. The local release evidence includes screenshots of all four screens. The production browser run verified public gateway and terminal surfaces.
