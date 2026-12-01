@@ -1,5 +1,31 @@
 # Unified Platform Release Ledger & Compilation Telemetry
 
+## 1 December 2026 Pre-IPO defect fixes and local verification
+
+Yash224 source commit d15b5d052a0ec875ee3f5c741506e95567e2fe43 contains the reviewed fixes. The local browser used the integrated ProfSur gateway, the existing verified runtime and KG overlay, and the new Pre-IPO bundle. This run verified source integration before release packaging.
+
+| Component | Local verification | GCP |
+| --- | --- | --- |
+| ProfSurProject | Gateway authentication and workspace launch verified. | Earlier deployment entries record the last verified canary and production revision. |
+| Pre-IPO (Yash224) | Verified all 24 sidebar destinations, filing selection isolation, source labels, Dickinson, annual revenue growth, adjusted EBITDA margin, offer reconciliation, Executive Summary, and Explain. Ninety-two targeted Python tests and three frontend gate tests passed. | The source fixes await a packaged cloud release. |
+| Knowledge Graph | Verified HCCH validation and the per-issuer unavailable state through the gateway. | The previous KG revision remains the last verified deployment. |
+
+Browser evidence is under C:/Users/hemas/AppData/Local/Temp/preipo-merge-verification-dist/evidence and C:/Users/hemas/AppData/Local/Temp/preipo-six-issuer-profsur-stage/browser. Pending items include full valuation and econometric coverage, reviewed final filing ingestion, eligible CMIE and NSE evidence, and the separately deferred Excel integrity work. Build dependency and bundle-size warnings were observed.
+
+## 1 December 2026 six-issuer local verification
+
+The verified local gateway was http://127.0.0.1:53819/. ProfSur and KG use commit 162b0e6d6a6bac012235b1760aac59194fdd4617 and Yash224 uses a49c58bb1408d32e631a45a6a48944b092fbc6f1. The local image ID is sha256:ae6a4219d296d17a06dac1e94fb9a719514eef19fb09a0e2527bb6d9765b2d17.
+
+| Component | Local evidence | GCP status |
+| --- | --- | --- |
+| ProfSurProject | Gateway authentication, dashboard, workspace switching, and route parity passed. The packaged CMIE snapshot is SHA-256 2b6a12bf09ff358f0ebf5f4650e8ff6accfb2c2219e5bed0dcccfdfcc81fa6fa. | This candidate was built for local verification. |
+| Pre-IPO (Yash224) | All six issuers showed source-reconciled financial results. The packaged valuation snapshot contains 28 financial observations and 15 offer disclosures across the six issuers. All 1,044 catalogue rows rendered and Swiggy retained 61 populated fields. The valuation snapshot is SHA-256 971fff605d5180b216e87eb39e84b85659f8f2490133baf25b090171be3a1c77. | Release remains open for full evidence reconciliation, eligible CMIE and NSE data, and authorization for the exact cloud upload. |
+| Knowledge Graph | Authenticated browser checks verified HCCH evidence and the unavailable state for an unsupported issuer. | No new revision was deployed for this candidate. |
+
+The source-cell preflight located matching cells for 310 of 344 recovery rows. Thirty-four remain unresolved and the outstanding rows have no publication claim in this candidate. The packaged CMIE database produced zero eligible medians. The NSE bridge is unconfigured and all six issuers return NO_DATA. Successful Excel export remains deferred.
+
+Browser reports, screenshots, and the provider audit are under C:/Users/hemas/AppData/Local/Temp/preipo-six-issuer-profsur-stage/. The last recorded zero-traffic canary from the earlier run is profsur-yash224-unified-r20261201-122924-baf1d81c. The last recorded production revision is profsur-yash224-unified-r20261129-1148-050f435.
+
 ## 1 December 2026 Verified Unified Candidate & Zero-Traffic GCP Canary
 
 ### Verified Container Candidate (Local)
