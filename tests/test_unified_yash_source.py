@@ -75,3 +75,26 @@ def test_explicit_yash_revision_generates_fresh_telemetry(tmp_path, monkeypatch)
     reviewed = "e" * 40
     telemetry = version_telemetry.get_version_telemetry(yash_commit=reviewed)
     assert telemetry["modules"]["yash224"]["commit"] == reviewed
+
+
+def test_deploy_cloud_run_supports_immutable_image_digest(tmp_path, monkeypatch):
+    from scripts import deploy_unified_gcp
+
+    recorded = []
+    monkeypatch.setattr(deploy_unified_gcp, "run", lambda cmd, cwd=None: recorded.append((cmd, cwd)))
+    monkeypatch.setattr(deploy_unified_gcp, "query_service_url", lambda *a, **kw: "https://canary---svc.a.run.app")
+
+    with pytest.raises(ValueError, match="immutable Artifact Registry digest"):
+        deploy_unified_gcp.deploy_cloud_run(
+            "proj", "us-east1", "profsur-yash224-unified", tmp_path, canary=True, image_digest="not-a-digest"
+        )
+
+    digest = f"us-east1-docker.pkg.dev/proj/repo/img@sha256:{'a' * 64}"
+    url = deploy_unified_gcp.deploy_cloud_run(
+        "proj", "us-east1", "profsur-yash224-unified", tmp_path, canary=True, rev_suffix="r1", image_digest=digest
+    )
+    assert url == "https://canary---svc.a.run.app"
+    cmd, _ = recorded[0]
+    assert "--image" in cmd and digest in cmd
+    assert "--source" not in cmd
+    assert "--no-traffic" in cmd and "--tag" in cmd

@@ -497,11 +497,39 @@ def deploy_cloud_run(
     canary: bool,
     rev_suffix: str = "",
     fast_mode: bool = True,
+    image_digest: str | None = None,
 ) -> str:
     print(f"[4/6] Deploying {service} in {region} ({'canary' if canary else 'direct'}, fast_mode={fast_mode})...", flush=True)
     cloudbuild_file = stage_dir / "cloudbuild.yaml"
 
-    if fast_mode and cloudbuild_file.exists():
+    if image_digest is not None:
+        if not re.fullmatch(r"[^@\s]+@sha256:[0-9a-f]{64}", image_digest):
+            raise ValueError(f"Expected immutable Artifact Registry digest (<repo/image>@sha256:...), got: {image_digest}")
+        cmd = [
+            GCLOUD_BIN,
+            "run",
+            "deploy",
+            service,
+            "--image",
+            image_digest,
+            "--region",
+            region,
+            "--project",
+            project,
+            "--port",
+            "8080",
+            "--memory",
+            "2Gi",
+            "--cpu",
+            "2",
+            "--quiet",
+        ]
+        if rev_suffix:
+            cmd.extend(["--revision-suffix", rev_suffix])
+        if canary:
+            cmd.extend(["--no-traffic", "--tag", CANARY_TAG])
+        run(cmd, cwd=stage_dir)
+    elif fast_mode and cloudbuild_file.exists():
         print("  [fast-build] Submitting datacenter-native build & deploy via Cloud Build (E2_HIGHCPU_8)...", flush=True)
         subst_str = f"_REGION={region},_SERVICE_NAME={service},_CANARY_TAG={CANARY_TAG}"
         if rev_suffix:
@@ -714,6 +742,7 @@ def main() -> int:
     release_mode.add_argument("--canary-only", action="store_true", help="Deploy a tagged revision at zero traffic")
     parser.add_argument("--fast", action="store_true", default=False, help="Accelerated build: restore DBs from GCS in Cloud Build and use E2_HIGHCPU_8")
     parser.add_argument("--full", action="store_false", dest="fast", help="Full slow build: upload all databases locally")
+    parser.add_argument("--image-digest", default=None, help="Immutable Artifact Registry digest (<repo/image>@sha256:...) to deploy without rebuilding")
     args = parser.parse_args()
     if args.fast and not args.skip_deploy:
         parser.error("Live releases require the full staged inputs. Use --full for deployment.")
@@ -835,6 +864,7 @@ def main() -> int:
         canary=canary,
         rev_suffix=rev_suffix,
         fast_mode=args.fast,
+        image_digest=args.image_digest,
     )
     smoke_test(target_url)
     if canary and not args.canary_only and not (args.fast and (args.stage_dir / "cloudbuild.yaml").exists()):
