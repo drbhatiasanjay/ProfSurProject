@@ -28,7 +28,12 @@ class PreIPOInstitutionalExporter:
     """Generates institutional, machine-readable Knowledge Graph export packages."""
 
     def __init__(self, symbol: str = "HCCH"):
-        self.symbol = symbol
+        clean = symbol.strip().upper()
+        if clean not in {"HCCH", "HCCB"}:
+            raise ValueError(
+                f"Institutional KG exporter has no verified static verbatim dataset for issuer {clean}."
+            )
+        self.symbol = clean
 
     def export_w3c_rdf_turtle(self) -> str:
         """Generates W3C RDF Turtle format annotated with official FIBO ontology IRIs."""

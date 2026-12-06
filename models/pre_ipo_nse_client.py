@@ -127,7 +127,7 @@ class NSELiveClient:
         self,
         session_ttl_seconds: int = 300,
         request_timeout_seconds: int = 10,
-        enable_fallback: bool = True,
+        enable_fallback: bool = False,
     ) -> None:
         self.session_ttl = session_ttl_seconds
         self.request_timeout = request_timeout_seconds
@@ -185,8 +185,6 @@ class NSELiveClient:
         except Exception as e:
             logger.warning("Error fetching current IPOs: %s", e)
 
-        if self.enable_fallback:
-            return self._get_fallback_current_ipos()
         return []
 
     def get_ipo_detail(self, symbol: str) -> Optional[StatutoryIssueMetadata]:
@@ -208,8 +206,6 @@ class NSELiveClient:
         except Exception as e:
             logger.warning("Error fetching IPO detail for %s: %s", sym_clean, e)
 
-        if self.enable_fallback:
-            return self._get_fallback_ipo_detail(sym_clean)
         return None
 
     def _parse_ipo_detail_payload(self, symbol: str, data: Dict[str, Any]) -> StatutoryIssueMetadata:
@@ -332,8 +328,6 @@ class NSELiveClient:
         except Exception as e:
             logger.warning("Error fetching NSE allIndices: %s", e)
 
-        if self.enable_fallback:
-            return self._get_fallback_indices()
         return {}
 
     def get_index_constituents(self, index_name: str = "NIFTY 50") -> List[PeerMarketQuote]:
@@ -372,8 +366,6 @@ class NSELiveClient:
         except Exception as e:
             logger.warning("Error fetching index constituents for %s: %s", index_name, e)
 
-        if self.enable_fallback:
-            return self._get_fallback_peers(index_name)
         return []
 
     def get_peer_group_quotes(self, symbols: List[str]) -> Dict[str, PeerMarketQuote]:
@@ -418,71 +410,6 @@ class NSELiveClient:
         except Exception as e:
             logger.warning("Error fetching corporate announcements: %s", e)
         return []
-
-    # --------------------------------------------------------------------------
-    # Deterministic Fallbacks (Offline & Resilience Guard)
-    # --------------------------------------------------------------------------
-
-    def _get_fallback_current_ipos(self) -> List[Dict[str, Any]]:
-        return [
-            {
-                "symbol": "NTPCGREEN",
-                "companyName": "NTPC Green Energy Limited",
-                "issueStartDate": "19-Nov-2024",
-                "issueEndDate": "22-Nov-2024",
-                "status": "Closed / Listed",
-                "series": "EQ",
-            }
-        ]
-
-    def _get_fallback_ipo_detail(self, symbol: str) -> StatutoryIssueMetadata:
-        sub = IPOSubscriptionBreakdown(
-            symbol=symbol,
-            qib_multiple=2.36,
-            qib_shares_offered=258823531,
-            qib_shares_bid=609979044,
-            nii_multiple=0.85,
-            nii_shares_bid=183333331,
-            retail_multiple=1.42,
-            retail_shares_bid=255000000,
-            total_multiple=1.85,
-        )
-        return StatutoryIssueMetadata(
-            symbol=symbol,
-            company_name=f"{symbol} Corporation Limited",
-            industry="Consumer Beverages / Packaged Goods",
-            isin="INE999A01019",
-            listing_date="2026-11-20",
-            price_band_lower=425.0,
-            price_band_upper=450.0,
-            issue_period="18-Nov-2026 to 21-Nov-2026",
-            issue_size_text="Rs. 8,500 Crores (Fresh: Rs. 3,500 Cr, OFS: Rs. 5,000 Cr)",
-            bid_lot=35,
-            lead_managers=["Kotak Mahindra Capital", "Morgan Stanley India", "Axis Capital"],
-            registrar="Link Intime India Private Limited",
-            rhp_download_url="https://nsearchives.nseindia.com/content/ipo/RHP_SAMPLE.zip",
-            anchor_report_url="https://nsearchives.nseindia.com/content/ipo/ANCHOR_SAMPLE.zip",
-            subscription=sub,
-            is_live_data=False,
-        )
-
-    def _get_fallback_indices(self) -> Dict[str, Dict[str, Any]]:
-        return {
-            "NIFTY 50": {"last": 25144.3, "percent_change": -0.61, "pe": 20.49, "pb": 3.85},
-            "NIFTY FMCG": {"last": 58240.0, "percent_change": 0.45, "pe": 38.2, "pb": 8.10},
-            "NIFTY 500": {"last": 23410.5, "percent_change": -0.42, "pe": 24.15, "pb": 3.90},
-            "INDIA VIX": {"last": 14.85, "percent_change": 2.10, "pe": None, "pb": None},
-        }
-
-    def _get_fallback_peers(self, index_name: str) -> List[PeerMarketQuote]:
-        now_str = datetime.now().isoformat()
-        return [
-            PeerMarketQuote("VBL", 645.5, 1.25, 680.0, 420.0, 4500000000.0, index_name, now_str),
-            PeerMarketQuote("HINDUNILVR", 1992.9, 0.96, 2488.0, 1758.2, 8500000000.0, index_name, now_str),
-            PeerMarketQuote("TATACONSUM", 1085.0, -0.40, 1250.0, 890.0, 3100000000.0, index_name, now_str),
-            PeerMarketQuote("DABUR", 522.4, 0.15, 672.0, 488.0, 1800000000.0, index_name, now_str),
-            PeerMarketQuote("ITC", 285.0, 0.33, 412.0, 252.8, 9200000000.0, index_name, now_str),
-        ]
 
 
 # ==============================================================================

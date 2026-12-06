@@ -229,11 +229,18 @@ def list_datasets_service() -> List[Dict[str, Any]]:
         built_in = {
             "name": "Built-in CMIE Panel (SQLite)",
             "source": "database",
-            "n_rows": int(meta.get("total_obs", 9031)),
-            "n_firms": int(meta.get("total_firms", 400)),
+            "n_rows": int(meta["total_obs"]) if meta.get("total_obs") is not None else None,
+            "n_firms": int(meta["total_firms"]) if meta.get("total_firms") is not None else None,
         }
-    except Exception:
-        built_in = {"name": "Built-in CMIE Panel (SQLite)", "source": "database", "n_rows": 9031, "n_firms": 400}
+    except Exception as exc:
+        built_in = {
+            "name": "Built-in CMIE Panel (SQLite)",
+            "source": "database",
+            "n_rows": None,
+            "n_firms": None,
+            "status": "UNAVAILABLE",
+            "error": str(exc),
+        }
 
     return [built_in] + list(_UPLOADED_DATASETS.values())
 
@@ -243,22 +250,9 @@ def remove_dataset_service(name: str) -> List[Dict[str, Any]]:
     return list_datasets_service()
 
 
-def cmie_sync_service(api_key: str, company_code: str, use_mock: bool = True) -> Dict[str, Any]:
+def cmie_sync_service(api_key: str, company_code: str, use_mock: bool = False) -> Dict[str, Any]:
     if use_mock:
-        code_str = company_code.strip() or "100123"
-        df = pd.DataFrame({
-            "company_code": [code_str] * 5,
-            "company_name": ["Mock Reliance Ind"] * 5,
-            "year": [2019, 2020, 2021, 2022, 2023],
-            "ncfo": [120.5, 90.2, -30.0, 150.0, 200.0],
-            "ncfi": [-80.0, -100.0, -20.0, -90.0, -110.0],
-            "ncff": [-40.0, 20.0, 60.0, -50.0, -80.0],
-            "total_assets": [1000, 1100, 1150, 1200, 1300],
-            "borrowings": [400, 450, 500, 480, 420],
-            "profitability": [50, 20, -10, 80, 110],
-            "tangibility": [600, 650, 630, 680, 700],
-            "tax": [25.0, 25.0, 0.0, 25.0, 25.0],
-        })
+        return {"error": "Synthetic mock CMIE sync is disabled; provide valid CMIE API key and company code."}
     else:
         key = (api_key or "").strip()
         if not key or not (company_code or "").strip():

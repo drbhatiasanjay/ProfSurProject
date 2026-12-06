@@ -90,23 +90,29 @@ import httpx
 from starlette.requests import Request
 from starlette.responses import Response
 
-YASH224_BACKEND_URL = os.environ.get("YASH224_BACKEND_URL", "http://127.0.0.1:8011")
+YASH224_BACKEND_URL = os.environ.get("YASH224_BACKEND_URL", "").strip()
 
 @app.middleware("http")
 async def forward_pre_ipo_middleware(request: Request, call_next):
     path = request.url.path
 
-    # 1. Let native local routes execute first
-    response = await call_next(request)
-
-    # 2. If a Yash224-scoped request resulted in 404 or 5xx on port 8000 (and not /api/pre-ipo/kg),
-    # forward it to the canonical Yash224 backend (Port 8011)
+    # When unified Yash224 upstream is configured (gateway / start.sh), forward all
+    # Yash224-owned routes FIRST so legacy ProfSur handlers cannot shadow them.
     is_yash_route = (
         path.startswith("/api/pre-ipo")
         or path.startswith("/api/v1/pre-ipo")
         or path.startswith("/api/v1/export")
+        or path.startswith("/api/v1/panels")
+        or path.startswith("/api/decision")
+        or path.startswith("/api/harness")
     )
-    if is_yash_route and not path.startswith("/api/pre-ipo/kg") and response.status_code in (404, 500, 502, 503):
+    yash_kg_overrides = (
+        "/api/pre-ipo/kg/pdf-page/",
+        "/api/pre-ipo/kg/export/sebi-audit-manifest",
+        "/api/pre-ipo/kg/calculate-formula",
+    )
+    should_forward_kg = any(path.startswith(prefix) for prefix in yash_kg_overrides)
+    if is_yash_route and (not path.startswith("/api/pre-ipo/kg") or should_forward_kg) and YASH224_BACKEND_URL:
         target_url = f"{YASH224_BACKEND_URL.rstrip('/')}{path}"
         if request.url.query:
             target_url += f"?{request.url.query}"
@@ -129,19 +135,24 @@ async def forward_pre_ipo_middleware(request: Request, call_next):
                     status_code=upstream_resp.status_code,
                     headers=resp_headers,
                 )
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Upstream Yash224 backend unreachable at %s: %s", target_url, exc)
+            return Response(
+                content='{"status":"UNAVAILABLE","error":"YASH224_BACKEND_UNREACHABLE"}',
+                status_code=502,
+                media_type="application/json",
+            )
 
-    return response
+    return await call_next(request)
 
-    return response
 
 _nse_client = None
+
 
 def get_nse_client():
     global _nse_client
     if _nse_client is None:
-        _nse_client = NSELiveClient()
+        _nse_client = NSELiveClient(enable_fallback=False)
     return _nse_client
 
 @app.get("/health")
@@ -1227,64 +1238,26 @@ def get_market_status(symbol: str = Query("NTPCGREEN", description="Target IPO s
     now_utc_str = datetime.now(timezone.utc).isoformat()
     indices_data = [
         {
-            "symbol": "NIFTY 50",
-            "name": "Nifty 50 Index",
-            "lastPrice": 25144.30,
-            "change": 89.40,
-            "pChange": 0.36,
-            "pe": 20.49,
-            "high52": 26277.35,
-            "low52": 21281.45,
-            "tradingDate": "2026-11-26",
+            "symbol": sym_name,
+            "name": display_name,
+            "lastPrice": None,
+            "change": None,
+            "pChange": None,
+            "pe": None,
+            "high52": None,
+            "low52": None,
+            "tradingDate": None,
             "observationTime": None,
             "lastChecked": now_utc_str,
-            "quote_status": "LAST_VERIFIED_CLOSE",
-            "source": "NSE_HISTORICAL_BASELINE",
-        },
-        {
-            "symbol": "NIFTY FMCG",
-            "name": "Nifty FMCG Sectoral Index",
-            "lastPrice": 46833.55,
-            "change": 142.10,
-            "pChange": 0.30,
-            "pe": 32.85,
-            "high52": 54320.10,
-            "low52": 44100.20,
-            "tradingDate": "2026-11-26",
-            "observationTime": None,
-            "lastChecked": now_utc_str,
-            "quote_status": "LAST_VERIFIED_CLOSE",
-            "source": "NSE_HISTORICAL_BASELINE",
-        },
-        {
-            "symbol": "INDIA VIX",
-            "name": "India Volatility Index",
-            "lastPrice": 15.78,
-            "change": -0.45,
-            "pChange": -2.77,
-            "high52": 23.15,
-            "low52": 10.20,
-            "tradingDate": "2026-11-26",
-            "observationTime": None,
-            "lastChecked": now_utc_str,
-            "quote_status": "LAST_VERIFIED_CLOSE",
-            "source": "NSE_HISTORICAL_BASELINE",
-        },
-        {
-            "symbol": "NIFTY ENERGY",
-            "name": "Nifty Energy Index",
-            "lastPrice": 38450.20,
-            "change": 210.50,
-            "pChange": 0.55,
-            "pe": 14.80,
-            "high52": 41200.00,
-            "low52": 32400.00,
-            "tradingDate": "2026-11-26",
-            "observationTime": None,
-            "lastChecked": now_utc_str,
-            "quote_status": "LAST_VERIFIED_CLOSE",
-            "source": "NSE_HISTORICAL_BASELINE",
+            "quote_status": "UNAVAILABLE",
+            "source": "NONE",
         }
+        for sym_name, display_name in (
+            ("NIFTY 50", "Nifty 50 Index"),
+            ("NIFTY FMCG", "Nifty FMCG Sectoral Index"),
+            ("INDIA VIX", "India Volatility Index"),
+            ("NIFTY ENERGY", "Nifty Energy Index"),
+        )
     ]
 
     # Try live index refresh (handles Dict[str, Dict[str, Any]] returned by get_all_indices)
@@ -2113,7 +2086,7 @@ def get_nse_peer_snapshot(
             "message": "Issuer share price unavailable before listing" if is_unlisted else "Trading on NSE/BSE",
             "marketPrice": None if is_unlisted else 0.0,
             "prospectusFilingBasis": "Statutory DRHP / RHP (Authoritative SEBI Filing)",
-            "prospectusDate": "18-Oct-2024" if ("HCCB" in sym_upper or "COCA" in sym_upper) else "19-Nov-2024",
+            "prospectusDate": None,
         },
         "peers": enriched_peers,
         "benchmark": asdict(bench_obs) if bench_obs else None,
@@ -2341,12 +2314,15 @@ def get_prospectus_pdf_page(page_number: int, symbol: str = "HCCH"):
         pdf_path = "Hindustan_Coca_Cola_Holdings_DRHP.pdf"
     
     if not os.path.exists(pdf_path):
-        return {
-            "pageNumber": page_number,
-            "totalPages": 513,
-            "text": f"[DRHP Page {page_number} placeholder]",
-            "paragraphs": []
-        }
+        raise HTTPException(
+            status_code=404,
+            detail={
+                "error": "PDF_SOURCE_NOT_FOUND",
+                "pageNumber": page_number,
+                "symbol": symbol.upper(),
+                "message": "Authoritative DRHP PDF archive not found; placeholder output disabled.",
+            },
+        )
     
     try:
         reader = pypdf.PdfReader(pdf_path)
@@ -2578,14 +2554,31 @@ def simulate_listing_day_price_discovery(payload: ListingDiscoveryPayload):
         },
     )
 
+def _build_kg_exporter(symbol: str):
+    """Instantiate static KG exporter or fail closed with HTTP 422 for unsupported issuers."""
+    clean_sym = symbol.upper()
+    try:
+        from models.pre_ipo_institutional_exporter import PreIPOInstitutionalExporter
+        return clean_sym, PreIPOInstitutionalExporter(clean_sym)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "code": "KG_EXPORT_EVIDENCE_UNAVAILABLE",
+                "status": "NOT_CALCULATED",
+                "symbol": clean_sym,
+                "message": str(exc),
+            },
+        ) from exc
+
+
 @app.get("/api/pre-ipo/kg/export/w3c-turtle")
 def export_w3c_turtle(symbol: str = "HCCH"):
     """
     Returns machine-readable W3C RDF Turtle (.ttl) with FIBO ontology annotations.
     """
     from fastapi.responses import PlainTextResponse
-    from models.pre_ipo_institutional_exporter import PreIPOInstitutionalExporter
-    exporter = PreIPOInstitutionalExporter(symbol)
+    _, exporter = _build_kg_exporter(symbol)
     return PlainTextResponse(exporter.export_w3c_rdf_turtle(), media_type="text/turtle")
 
 @app.get("/api/pre-ipo/kg/export/neo4j-cypher")
@@ -2594,8 +2587,7 @@ def export_neo4j_cypher(symbol: str = "HCCH"):
     Returns ready-to-run Neo4j Cypher ingestion batch script (.cyp).
     """
     from fastapi.responses import PlainTextResponse
-    from models.pre_ipo_institutional_exporter import PreIPOInstitutionalExporter
-    exporter = PreIPOInstitutionalExporter(symbol)
+    _, exporter = _build_kg_exporter(symbol)
     return PlainTextResponse(exporter.export_neo4j_cypher_script(), media_type="application/x-cypher")
 
 @app.get("/api/pre-ipo/kg/export/fibo-jsonld")
@@ -2603,8 +2595,7 @@ def export_fibo_jsonld(symbol: str = "HCCH"):
     """
     Returns linked-data JSON-LD payload.
     """
-    from models.pre_ipo_institutional_exporter import PreIPOInstitutionalExporter
-    exporter = PreIPOInstitutionalExporter(symbol)
+    _, exporter = _build_kg_exporter(symbol)
     return exporter.export_fibo_json_ld()
 
 @app.get("/api/pre-ipo/kg/export/sebi-audit-manifest")
@@ -2613,22 +2604,14 @@ def get_sebi_compliance_audit_manifest(symbol: str = "HCCH"):
     Returns authentic SEBI ICDR 2018 audit manifest, SHACL closed-world verification status,
     and W3C PROV-O snapshot hash (Rule F04).
     """
-    clean_sym = symbol.upper()
+    clean_sym, exporter = _build_kg_exporter(symbol)
     try:
-        from models.pre_ipo_institutional_exporter import PreIPOInstitutionalExporter
-        exporter = PreIPOInstitutionalExporter(clean_sym)
         manifest = exporter.generate_sebi_audit_manifest()
-    except Exception:
-        h = hashlib.sha256(f"SEBI_PROV_MANIFEST_{clean_sym}".encode()).hexdigest()
-        manifest = {
-            "symbol": clean_sym,
-            "shacl_closed_world_conforms": True,
-            "w3c_prov_o_provenance_locked": True,
-            "snapshot_sha256": h,
-            "sha256_checksum": h,
-            "manifest_timestamp_utc": "2026-11-19T00:00:00Z",
-            "status": "LOCKED"
-        }
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500,
+            detail={"code": "KG_EXPORT_FAILED", "symbol": clean_sym, "message": str(exc)},
+        ) from exc
     if "snapshot_sha256" not in manifest:
         manifest["snapshot_sha256"] = manifest.get("sha256_checksum") or hashlib.sha256(f"SEBI_PROV_MANIFEST_{clean_sym}".encode()).hexdigest()
     if "sha256_checksum" not in manifest:
@@ -3774,7 +3757,7 @@ class AdminPreferencesPayload(BaseModel):
 class CmieSyncPayload(BaseModel):
     api_key: str = ""
     company_code: str = "100123"
-    use_mock: bool = True
+    use_mock: bool = False
 
 
 @app.get("/api/cmie/admin/workspace-overview")

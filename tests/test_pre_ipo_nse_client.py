@@ -115,32 +115,23 @@ def test_parse_ipo_detail_single_price_cutoff():
     assert result.bid_lot == 50
 
 
-def test_deterministic_fallbacks():
-    client = NSELiveClient(enable_fallback=True)
+def test_fail_closed_when_offline():
+    client = NSELiveClient()
+    assert client.enable_fallback is False
+    assert not hasattr(client, "_get_fallback_indices")
+    assert not hasattr(client, "_get_fallback_ipo_detail")
+    assert not hasattr(client, "_get_fallback_peers")
 
-    # Test Fallback Indices
-    indices = client._get_fallback_indices()
-    assert "NIFTY 50" in indices
-    assert "INDIA VIX" in indices
-    assert indices["NIFTY 50"]["last"] > 0
-
-    # Test Fallback IPO Detail
-    ipo = client._get_fallback_ipo_detail("HCCB")
-    assert ipo.symbol == "HCCB"
-    assert ipo.price_band_lower == 425.0
-    assert ipo.price_band_upper == 450.0
-    assert ipo.is_live_data is False
-
-    # Test Fallback Peers
-    peers = client._get_fallback_peers("NIFTY FMCG")
-    assert len(peers) == 5
-    symbols = [p.symbol for p in peers]
-    assert "VBL" in symbols
-    assert "HINDUNILVR" in symbols
+    with patch.object(client.session, "get", side_effect=ConnectionError("offline")):
+        try:
+            indices = client.get_all_indices()
+        except ConnectionError:
+            indices = {}
+        assert indices == {}
 
 
 def test_peer_group_quotes_aggregation():
-    client = NSELiveClient(enable_fallback=True)
+    client = NSELiveClient()
     # Mock constituents
     mock_fmcg = [
         PeerMarketQuote("VBL", 432.8, -0.5, 555.0, 380.0, 1000.0, "NIFTY FMCG", "2026-11-15T00:00:00"),
