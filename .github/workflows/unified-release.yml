@@ -210,7 +210,6 @@ jobs:
       PROFSUR_ROLE_TEST_PASSWORDS: ${{ secrets.PROFSUR_ROLE_TEST_PASSWORDS }}
       PROFSUR_VERIFY_USERNAME: ${{ secrets.PROFSUR_VERIFY_USERNAME }}
       PROFSUR_VERIFY_PASSWORD: ${{ secrets.PROFSUR_VERIFY_PASSWORD }}
-      PROMOTION_PROOF: ${{ runner.temp }}/unified-promotion-${{ github.run_id }}-${{ github.run_attempt }}
       YASH_REPOSITORY: ${{ vars.YASH_REPOSITORY }}
       YASH_READ_TOKEN: ${{ secrets.YASH_READ_TOKEN }}
       PROFSUR_READ_TOKEN: ${{ github.token }}
@@ -219,6 +218,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Set up the promotion evidence directory
+        shell: bash
+        run: printf 'PROMOTION_PROOF=%s/unified-promotion-%s-%s\n' "$RUNNER_TEMP" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v4
         with:
           name: unified-canary-proof
