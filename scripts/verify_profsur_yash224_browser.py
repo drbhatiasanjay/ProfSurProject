@@ -17,9 +17,11 @@ import hashlib
 import json
 import re
 import os
+import sqlite3
 import struct
+import time
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from openpyxl import load_workbook
 from playwright.sync_api import expect, sync_playwright
@@ -114,7 +116,7 @@ def verify(args) -> bool:
         page.set_default_timeout(20_000)
 
         # Track network requests
-        page.on("request", lambda req: observed_requests.append(req.url))
+        context.on("request", lambda req: observed_requests.append(req.url))
 
         print(f"[1/8] Opening ProfSur Gateway at {args.url} ...")
         page.goto(f"{args.url.rstrip('/')}/?workspace=gateway", wait_until="domcontentloaded")
@@ -148,6 +150,35 @@ def verify(args) -> bool:
                 f"Runtime revision {served} does not match expected {expected}"
             )
 
+        if args.verify_registered_scorecards:
+            with sqlite3.connect(f"{args.valuation_db.resolve().as_uri()}?mode=ro", uri=True) as database:
+                filings = database.execute(
+                    "SELECT i.symbol, f.document_sha256 FROM registered_prospectus_filings f "
+                    "JOIN issuers i ON i.issuer_id = f.issuer_id "
+                    "WHERE f.review_status = 'VERIFIED' ORDER BY i.symbol, f.document_sha256"
+                ).fetchall()
+            if not filings:
+                raise RuntimeError("The approved valuation snapshot has no verified prospectuses")
+            observed = []
+            for issuer, digest in filings:
+                started = time.monotonic()
+                payload = response_body(page.request.get(
+                    f"{args.url.rstrip('/')}/api/v1/pre-ipo/{quote(issuer, safe='')}/bii-scorecard",
+                    params={"document_sha256": digest}, timeout=10_000,
+                ))
+                elapsed = round((time.monotonic() - started) * 1000)
+                assert (payload["issuer"], payload["document_sha256"]) == (issuer, digest)
+                checkpoints = payload["scorecard"]["checkpoints"]
+                assert {item["checkpoint_id"] for item in checkpoints} == {f"CP{i:02d}" for i in range(1, 13)}
+                assert len(checkpoints) == 12
+                coverage = {key: payload["scorecard"][key] for key in
+                            ("calculated_count", "not_applicable_count", "pending_count", "total_count")}
+                assert (coverage["calculated_count"] + coverage["not_applicable_count"] + coverage["pending_count"]
+                        == coverage["total_count"] == 12)
+                observed.append({"issuer": issuer, "document_sha256": digest, "elapsed_ms": elapsed,
+                                 "coverage": coverage})
+            results["00_registered_scorecards"] = {"status": "passed", "detail": observed}
+
         page.screenshot(path=str(output / "01_gateway_landing.png"), animations="disabled")
 
         # Verify the ProfSur workspace through the authenticated switcher.
@@ -174,17 +205,18 @@ def verify(args) -> bool:
         print("[2/8] Launching Pre-IPO Terminal (/pre-ipo/) ...")
         launch_link = page.get_by_role("link", name=re.compile("Launch Pre-IPO Terminal", re.I))
         expect(launch_link).to_be_visible()
-        with page.expect_popup() as opened:
+        terminal_page = page
+        if launch_link.get_attribute("target") == "_blank":
+            with page.expect_popup() as launched:
+                launch_link.click()
+            terminal_page = launched.value
+        else:
             launch_link.click()
-        terminal_page = opened.value
-        terminal_page.wait_for_load_state("domcontentloaded")
+        terminal_page.wait_for_url(re.compile(r"/pre-ipo/(?:[?#].*)?$"), wait_until="domcontentloaded")
 
         terminal_page.wait_for_timeout(2500)
         assert origin(terminal_page.url) == origin(args.url), "Pre-IPO opened outside unified gateway origin"
         terminal_page.screenshot(path=str(output / "02_terminal_landing.png"), animations="disabled")
-
-        # Re-attach request logger to terminal page
-        terminal_page.on("request", lambda req: observed_requests.append(req.url))
 
         def check(name: str, action):
             try:
@@ -555,6 +587,7 @@ def main():
                         help="Record the separately tracked positive Excel acceptance as deferred")
     parser.add_argument("--verify-gateway-access", action="store_true",
                         help="Verify the unified gateway's signed-out and signed-in contract")
+    parser.add_argument("--verify-registered-scorecards", action="store_true")
     parser.add_argument("--expected-profsur-commit", required=True)
     parser.add_argument("--expected-yash-commit", required=True)
     parser.add_argument("--expected-filing-margin", help="Required net profit margin for the reviewed filing pilot")

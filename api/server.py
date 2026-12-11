@@ -157,6 +157,15 @@ def get_nse_client():
 
 @app.get("/health")
 def health_check():
+    if os.environ.get("PROFSUR_REQUIRE_SHARED_AUTH") == "1":
+        try:
+            connection = _auth.get_auth_connection()
+            try:
+                connection.execute("SELECT id FROM auth_users LIMIT 1").fetchone()
+            finally:
+                connection.close()
+        except Exception:
+            raise HTTPException(status_code=503, detail="Shared authentication store is unavailable") from None
     return {
         "status": "healthy",
         "timestamp": datetime.now(timezone.utc).isoformat(),

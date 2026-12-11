@@ -89,17 +89,52 @@ def _validate_legacy_credentials(credentials: dict) -> None:
         seen_emails.add(email)
 
 
-def ensure_auth_tables() -> None:
+class _PostgresAuthConnection:
+    """Execute the auth module's fixed statements with PostgreSQL parameters."""
+
+    lock_row = " FOR UPDATE"
+
+    def __init__(self, dsn: str):
+        import psycopg
+        from psycopg.rows import dict_row
+
+        self.connection = psycopg.connect(dsn, row_factory=dict_row, connect_timeout=5)
+        self.integrity_error = psycopg.IntegrityError
+
+    def execute(self, statement: str, parameters=()):
+        try:
+            return self.connection.execute(statement.replace("?", "%s"), parameters)
+        except self.integrity_error:
+            raise sqlite3.IntegrityError("Authentication constraint rejected the statement") from None
+
+    def commit(self) -> None:
+        self.connection.commit()
+
+    def close(self) -> None:
+        self.connection.close()
+
+
+def get_auth_connection() -> sqlite3.Connection | _PostgresAuthConnection:
+    dsn = os.environ.get("PROFSUR_AUTH_DSN", "").strip()
+    if dsn:
+        return _PostgresAuthConnection(dsn)
+    if os.environ.get("PROFSUR_REQUIRE_SHARED_AUTH") == "1":
+        raise RuntimeError("Shared authentication is required. Configure PROFSUR_AUTH_DSN.")
     conn = db.get_connection()
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def ensure_auth_tables() -> None:
+    conn = get_auth_connection()
     try:
         ensure_auth_tables_on_conn(conn)
     finally:
         conn.close()
 
 
-def ensure_auth_tables_on_conn(conn: sqlite3.Connection) -> None:
-    conn.executescript(
-        """
+def ensure_auth_tables_on_conn(conn: sqlite3.Connection | _PostgresAuthConnection) -> None:
+    schema = """
         CREATE TABLE IF NOT EXISTS auth_users (
             id TEXT PRIMARY KEY,
             username TEXT NOT NULL UNIQUE,
@@ -136,7 +171,14 @@ def ensure_auth_tables_on_conn(conn: sqlite3.Connection) -> None:
         );
         CREATE INDEX IF NOT EXISTS idx_auth_sessions_token ON auth_sessions(token, expires_at);
         """
-    )
+    if isinstance(conn, _PostgresAuthConnection):
+        conn.execute("SELECT pg_advisory_xact_lock(14210101)")
+        for statement in schema.replace("INTEGER", "BIGINT").split(";"):
+            if statement.strip():
+                conn.execute(statement)
+        conn.commit()
+        return
+    conn.executescript(schema)
     cur = conn.execute("PRAGMA table_info(auth_users)")
     existing_cols = {row[1] for row in cur.fetchall()}
     if "failed_attempts" not in existing_cols:
@@ -165,7 +207,7 @@ def bootstrap_legacy_users(credentials: dict) -> None:
         except AuthValidationError:
             phone = "+10000000000"
         now = int(time())
-        conn = db.get_connection()
+        conn = get_auth_connection()
         try:
             conn.execute("DELETE FROM auth_users WHERE email=? AND username!=? AND status!='active'", (email, normalized))
             conn.execute(
@@ -183,9 +225,8 @@ def bootstrap_legacy_users(credentials: dict) -> None:
 
 def get_user_by_username(username: str):
     value = normalize_username(username)
-    conn = db.get_connection()
+    conn = get_auth_connection()
     try:
-        conn.row_factory = sqlite3.Row
         return _row(conn.execute("SELECT * FROM auth_users WHERE username=?", (value,)).fetchone())
     finally:
         conn.close()
@@ -194,10 +235,12 @@ def get_user_by_username(username: str):
 def enroll_user(username: str, email: str, phone: str):
     username, email, phone = normalize_username(username), normalize_email(email), normalize_phone(phone)
     now, user_id = int(time()), str(uuid.uuid4())
-    conn = db.get_connection()
+    conn = get_auth_connection()
     try:
-        conn.row_factory = sqlite3.Row
-        existing = conn.execute("SELECT * FROM auth_users WHERE username=? OR email=?", (username, email)).fetchone()
+        existing = conn.execute(
+            "SELECT * FROM auth_users WHERE username=? OR email=?" + getattr(conn, "lock_row", ""),
+            (username, email),
+        ).fetchone()
         if existing:
             if existing["status"] == "active":
                 raise AuthValidationError("An account with this email or username already exists. Please use Sign In.")
@@ -224,10 +267,9 @@ def _test_mode() -> bool:
 def issue_email_code(user_id: str):
     code = f"{secrets.randbelow(1_000_000):06d}"
     challenge_id, now = str(uuid.uuid4()), int(time())
-    conn = db.get_connection()
+    conn = get_auth_connection()
     try:
-        conn.row_factory = sqlite3.Row
-        user = conn.execute("SELECT id,email FROM auth_users WHERE id=?", (user_id,)).fetchone()
+        user = conn.execute("SELECT id,email FROM auth_users WHERE id=?" + getattr(conn, "lock_row", ""), (user_id,)).fetchone()
         if not user:
             raise AuthValidationError("We could not start email verification.")
         conn.execute("UPDATE auth_challenges SET consumed_at=? WHERE user_id=? AND purpose=? AND consumed_at IS NULL", (now, user_id, "email_verification"))
@@ -423,9 +465,10 @@ def verify_email_code(user_id: str, code: str) -> bool:
     if not re.fullmatch(r"\d{6}", code or ""):
         return False
     now = int(time())
-    conn = db.get_connection()
+    conn = get_auth_connection()
     try:
-        conn.row_factory = sqlite3.Row
+        if isinstance(conn, _PostgresAuthConnection):
+            conn.execute("SELECT id FROM auth_users WHERE id=? FOR UPDATE", (user_id,))
         challenge = conn.execute(
             "SELECT * FROM auth_challenges WHERE user_id=? AND purpose=? AND consumed_at IS NULL ORDER BY created_at DESC LIMIT 1",
             (user_id, "email_verification"),
@@ -450,7 +493,7 @@ def verify_email_code(user_id: str, code: str) -> bool:
 def set_password(user_id: str, password: str) -> None:
     validate_password(password)
     password_hash = bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt(rounds=12)).decode("utf-8")
-    conn = db.get_connection()
+    conn = get_auth_connection()
     try:
         cur = conn.execute(
             "UPDATE auth_users SET password_hash=?, status='active', updated_at=? WHERE id=? AND status IN ('password_setup', 'active')",
@@ -466,10 +509,12 @@ def set_password(user_id: str, password: str) -> None:
 def authenticate(identifier: str, password: str):
     identifier = (identifier or "").strip().casefold()
     now = int(time())
-    conn = db.get_connection()
+    conn = get_auth_connection()
     try:
-        conn.row_factory = sqlite3.Row
-        user = conn.execute("SELECT * FROM auth_users WHERE username=? OR email=?", (identifier, identifier)).fetchone()
+        user = conn.execute(
+            "SELECT * FROM auth_users WHERE username=? OR email=?" + getattr(conn, "lock_row", ""),
+            (identifier, identifier),
+        ).fetchone()
         dummy = "$2b$12$C6UzMDM.H6dfI/f/IKcEe.5Q8sJYp6z3u9TQ9R3X4xR6mY6mY6mY6m"
         password_hash = user["password_hash"] if user and user["password_hash"] else dummy
         try:
@@ -506,7 +551,7 @@ def create_session(user_id: str) -> str:
     token = secrets.token_urlsafe(32)
     now = int(time())
     expires_at = now + SESSION_TTL_SECONDS
-    conn = db.get_connection()
+    conn = get_auth_connection()
     try:
         conn.execute(
             "INSERT INTO auth_sessions (token, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)",
@@ -522,9 +567,8 @@ def get_session_user(token: str):
     if not token or len(token) < 20:
         return None
     now = int(time())
-    conn = db.get_connection()
+    conn = get_auth_connection()
     try:
-        conn.row_factory = sqlite3.Row
         sess = conn.execute(
             "SELECT s.token, s.expires_at, u.id, u.username, u.email, u.role, u.status "
             "FROM auth_sessions s "
@@ -547,7 +591,7 @@ def get_session_user(token: str):
 def revoke_session(token: str) -> None:
     if not token:
         return
-    conn = db.get_connection()
+    conn = get_auth_connection()
     try:
         conn.execute("DELETE FROM auth_sessions WHERE token = ?", (token,))
         conn.commit()
