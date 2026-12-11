@@ -1,12 +1,4 @@
-"""Unified GCP Cloud Run build, canary deploy, and smoke-test automation.
-
-Strictly zero-hardcoding:
-- Auto-discovers GCP project, region, and service URLs dynamically via gcloud CLI and env vars.
-- Auto-discovers repository root, candidate paths, and staging directories dynamically.
-- Synchronizes latest committed code from Yash224 into candidate before building.
-- Stages ProfSur (/) and Yash224 (/pre-ipo/) into gcp_unified_deploy.
-- Deploys canary revision, runs HTTP + Playwright checks, and promotes traffic.
-"""
+"""Assemble a unified ProfSur and Yash224 container from reviewed inputs."""
 
 from __future__ import annotations
 
@@ -37,6 +29,7 @@ from scripts.deploy_config import (
     resolve_platform_paths,
     verify_cmie_db_integrity,
 )
+from scripts.unified_release_checks import database_identity, file_sha256, verify_version
 
 CANARY_TAG = "candidate"
 
@@ -400,10 +393,13 @@ def build_frontends(
         profsur_env.update(version_env)
         yash_env.update(version_env)
 
+    npm = "npm.cmd" if os.name == "nt" else "npm"
+    npx = "npx.cmd" if os.name == "nt" else "npx"
+
     def build_profsur():
         t0 = time.time()
         run(
-            "npm.cmd run build",
+            f"{npm} run build",
             cwd=profsur_candidate / "frontend-react",
             env=profsur_env,
             shell=True,
@@ -413,7 +409,7 @@ def build_frontends(
     def build_yash():
         t0 = time.time()
         run(
-            "npx.cmd tsc && npx.cmd vite build --base=/pre-ipo/ --configLoader runner",
+            f"{npx} tsc --noEmit && {npx} vite build --base=/pre-ipo/ --configLoader runner",
             cwd=yash_candidate / "frontend",
             env=yash_env,
             shell=True,
@@ -579,9 +575,10 @@ def deploy_cloud_run(
     return query_service_url(service, project, region, tag=target_tag)
 
 
-def smoke_test(base_url: str) -> None:
+def smoke_test(base_url: str, telemetry: dict) -> None:
     print(f"[5/6] Running HTTP + Playwright smoke tests against {base_url}...", flush=True)
     for path, expected in (
+        ("/healthz", 200),
         ("/", 200),
         ("/pre-ipo/", 200),
         ("/api/version", 200),
@@ -594,6 +591,8 @@ def smoke_test(base_url: str) -> None:
         try:
             with urllib.request.urlopen(url, timeout=45) as response:
                 status = response.status
+                if path == "/api/version":
+                    verify_version(json.load(response), telemetry)
         except urllib.error.HTTPError as exc:
             status = exc.code
         if status != expected:
@@ -607,8 +606,6 @@ def smoke_test(base_url: str) -> None:
         launch_kwargs = {"headless": True}
         if os.path.exists(chrome_path):
             launch_kwargs["executable_path"] = chrome_path
-        else:
-            launch_kwargs["channel"] = "msedge"
         browser = p.chromium.launch(**launch_kwargs)
         page = browser.new_page(viewport={"width": 1440, "height": 900})
         page.goto(f"{base_url.rstrip('/')}/pre-ipo/", wait_until="networkidle", timeout=45000)
@@ -731,6 +728,10 @@ def main() -> int:
     )
     parser.add_argument("--profsur-commit", required=True)
     parser.add_argument("--shared-ui-source", type=Path, required=True)
+    parser.add_argument("--cmie-db", type=Path, required=True)
+    parser.add_argument("--cmie-db-sha256", required=True)
+    parser.add_argument("--valuation-db-sha256", required=True)
+    parser.add_argument("--base-image", required=True)
     parser.add_argument("--shared-ui-sha256", required=True)
     parser.add_argument("--stage-dir", type=Path, default=paths["unified_stage_dir"])
     parser.add_argument("--yash-valuation-db", type=Path, default=paths["yash_valuation_db"])
@@ -744,6 +745,12 @@ def main() -> int:
     parser.add_argument("--full", action="store_false", dest="fast", help="Full slow build: upload all databases locally")
     parser.add_argument("--image-digest", default=None, help="Immutable Artifact Registry digest (<repo/image>@sha256:...) to deploy without rebuilding")
     args = parser.parse_args()
+    if not re.fullmatch(r"[^@\s]+@sha256:[0-9a-f]{64}", args.base_image):
+        parser.error("Supply an immutable --base-image digest.")
+    if args.fast:
+        parser.error("Release staging requires the full approved database snapshots.")
+    if not args.skip_deploy:
+        parser.error("Use --skip-deploy to stage. The integrated release workflow deploys the rehearsed image.")
     if args.fast and not args.skip_deploy:
         parser.error("Live releases require the full staged inputs. Use --full for deployment.")
     if not args.skip_deploy and not args.canary_only:
@@ -767,10 +774,18 @@ def main() -> int:
             for source in (repo_root.resolve(), yash_source):
                 if candidate.resolve().is_relative_to(source) or source.is_relative_to(candidate.resolve()):
                     raise ValueError("Release staging paths must be separate from both source checkouts.")
-        if any((args.stage_dir / name).exists() for name in ("www", "profsur_app", "yash224_app")):
-            raise ValueError("Use a fresh bundle staging directory. Preserve earlier staged releases.")
+        for directory in candidates:
+            if directory.exists() and any(directory.iterdir()):
+                raise ValueError(f"Use an empty release directory: {directory}")
+            if any(path.resolve().is_relative_to(directory) for path in
+                   (args.cmie_db, args.yash_valuation_db, args.shared_ui_source)):
+                raise ValueError("Release inputs must sit outside the writable staging directories.")
         if shared_ui_sha256(args.shared_ui_source) != args.shared_ui_sha256.lower():
             raise ValueError("Shared terminal UI does not match the reviewed SHA-256.")
+        database_inputs = {
+            "cmie": database_identity(args.cmie_db, args.cmie_db_sha256.lower()),
+            "valuation": database_identity(args.yash_valuation_db, args.valuation_db_sha256.lower()),
+        }
     except ValueError as exc:
         parser.error(str(exc))
 
@@ -797,6 +812,8 @@ def main() -> int:
     # Step 0: Synchronize both repos to candidates
     sync_profsur_to_candidate(repo_root, args.profsur_candidate)
     sync_yash_to_candidate(yash_source, args.yash_candidate)
+    shutil.copy2(args.cmie_db, args.profsur_candidate / "capital_structure.db")
+    args.stage_dir.mkdir(parents=True, exist_ok=True)
 
     # Resolve release telemetry and dynamic DNS-safe revision suffix
     from datetime import datetime, timezone
@@ -811,6 +828,14 @@ def main() -> int:
     telemetry["bundle"]["built_at_utc"] = now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
     telemetry["bundle"]["environment"] = "local" if args.skip_deploy else "production"
     telemetry["bundle"]["shared_ui_sha256"] = args.shared_ui_sha256.lower()
+    telemetry["bundle"]["release_inputs"] = {
+        "databases": database_inputs,
+        "base_image": args.base_image,
+        "startup_sha256": file_sha256(repo_root / "config" / "unified-start.sh"),
+        "nginx_sha256": file_sha256(repo_root / "config" / "unified.nginx.conf"),
+        "dockerfile_sha256": file_sha256(repo_root / "config" / "unified.Dockerfile"),
+        "requirements_sha256": file_sha256(repo_root / "config" / "unified-runtime-requirements.txt"),
+    }
 
     version_env = {
         "VITE_APP_ENV": "production",
@@ -825,10 +850,26 @@ def main() -> int:
 
     shutil.copy2(repo_root / "config" / "unified.Dockerfile", args.stage_dir / "Dockerfile")
     shutil.copy2(repo_root / "config" / "unified.nginx.conf", args.stage_dir / "nginx.conf")
+    shutil.copy2(repo_root / "config" / "unified-start.sh", args.stage_dir / "start.sh")
     shutil.copy2(repo_root / "config" / "unified-runtime-requirements.txt", args.stage_dir)
     preflight(project, args.profsur_candidate, args.yash_candidate, args.stage_dir, args.yash_valuation_db, skip_deploy=args.skip_deploy)
+    npm = "npm.cmd" if os.name == "nt" else "npm"
+    for frontend in (args.profsur_candidate / "frontend-react", args.yash_candidate / "frontend"):
+        run(f"{npm} ci --no-audit --no-fund", cwd=frontend, shell=True)
     stage_shared_ui(args.shared_ui_source, args.yash_candidate / "frontend", args.shared_ui_sha256)
     build_frontends(args.profsur_candidate, args.yash_candidate, version_env=version_env)
+    preipo_dist = args.yash_candidate / "frontend" / "dist"
+    index = preipo_dist / "index.html"
+    entries = sorted(set(re.findall(r'(?:src|href)="(/pre-ipo/assets/[^"?#]+)"', index.read_text(encoding="utf-8"))))
+    if not entries or not any(path.endswith(".js") for path in entries):
+        raise RuntimeError("Pre-IPO build did not produce an entry script under /pre-ipo/assets/")
+    telemetry["bundle"]["release_inputs"]["frontends"] = {
+        "profsur": {"index_sha256": file_sha256(args.profsur_candidate / "frontend-react" / "dist" / "index.html")},
+        "preipo": {
+            "index_sha256": file_sha256(index),
+            "entry_assets": {path: file_sha256(preipo_dist / path.removeprefix("/pre-ipo/")) for path in entries},
+        },
+    }
     stage_bundle(
         args.stage_dir,
         args.profsur_candidate,
@@ -844,6 +885,12 @@ def main() -> int:
     ):
         raise RuntimeError("ProfSur source changed during unified staging.")
     verify_staged_yash_source(yash_source, args.stage_dir / "yash224_app", repo_root / "models")
+    for key, relative in (
+        ("cmie", "profsur_app/capital_structure.db"),
+        ("valuation", "yash224_app/data/valuation.db"),
+    ):
+        if file_sha256(args.stage_dir / relative) != database_inputs[key]["sha256"]:
+            raise RuntimeError(f"{key} database snapshot changed during staging.")
     verify_staged_frontend(
         args.profsur_candidate / "frontend-react" / "dist", args.stage_dir / "www" / "root"
     )
@@ -851,26 +898,7 @@ def main() -> int:
         args.yash_candidate / "frontend" / "dist", args.stage_dir / "www" / "pre-ipo"
     )
 
-    if args.skip_deploy:
-        print(f"\nStaging completed in {time.time() - start:.1f}s (--skip-deploy).")
-        return 0
-
-    canary = not args.no_canary
-    target_url = deploy_cloud_run(
-        project,
-        region,
-        args.service,
-        args.stage_dir,
-        canary=canary,
-        rev_suffix=rev_suffix,
-        fast_mode=args.fast,
-        image_digest=args.image_digest,
-    )
-    smoke_test(target_url)
-    if canary and not args.canary_only and not (args.fast and (args.stage_dir / "cloudbuild.yaml").exists()):
-        promote_traffic(project, region, args.service, f'{args.service}-{rev_suffix}')
-
-    print(f"\nSUCCESS in {time.time() - start:.1f}s -> {target_url}")
+    print(f"\nStaging completed in {time.time() - start:.1f}s.")
     return 0
 
 

@@ -1,0 +1,147 @@
+import hashlib
+import json
+import subprocess
+import sys
+
+import pytest
+
+from scripts import rollout_unified_release as rollout
+
+
+@pytest.mark.parametrize("visual_status", ["passed", "failed", "wrong_snapshot", "legacy_readiness", "legacy_readiness_5xx", "legacy_readiness_slow", "wrong_canary", "prototype", "prototype_wrong_cap"])
+def test_public_visual_gate_controls_promotion_and_rollback(monkeypatch, tmp_path, visual_status):
+    source = tmp_path / "yash"
+    source.mkdir()
+    database = tmp_path / "valuation.db"
+    database.write_bytes(b"approved-test-data")
+    sha = hashlib.sha256(database.read_bytes()).hexdigest()
+    commit = "a" * 40
+    suffix = "r20261209-121314-aaaaaaaa"
+    stable = "stable-revision"
+    revision = f"profsur-yash224-unified-{suffix}"
+    digest = "registry/image@sha256:" + "d" * 64
+    version = tmp_path / "version.json"
+    version.write_text(json.dumps({
+        "bundle": {"revision_suffix": suffix, "release_inputs": {
+            "databases": {"valuation": {"sha256": sha if visual_status != "wrong_snapshot" else "x" * 64}}}},
+        "modules": {"yash224": {"commit": commit}},
+    }), encoding="utf-8")
+    baseline = tmp_path / "baseline.json"
+    routes = {key: {"samples": 40, "p95_ms": 100} for key in rollout.ROUTES}
+    if visual_status.startswith("legacy_readiness"):
+        routes["readiness"] = {"availability": "legacy_not_exposed", "path": "/healthz",
+                               "samples": 40, "http_status": 503 if visual_status == "legacy_readiness_5xx" else 404}
+    baseline.write_text(json.dumps({"revision": stable, "routes": routes}), encoding="utf-8")
+    receipt = tmp_path / "receipt.json"
+    prototype = visual_status.startswith("prototype")
+    profile = "prototype" if prototype else "shared"
+    proof = tmp_path / "canary.json"
+    proof.write_text(json.dumps({
+        "status": "canary_verified", "cloud_browser_verified": visual_status != "wrong_canary",
+        "image": digest, "revision": revision, "stable": stable, "policy": f"{profile}-v1",
+        "cloud_replay": "full",
+    }), encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", [
+        "rollout", "--promote", "--project", "test-project", "--region", "test-region",
+        "--image", digest, "--version", str(version), "--baseline", str(baseline),
+        "--receipt", str(receipt), "--public-yash-source", str(source),
+        "--public-valuation-db", str(database), "--profile", profile, "--canary-receipt", str(proof),
+    ])
+    for name in ("PROFSUR_ROLE_TEST_PASSWORDS", "PROFSUR_VERIFY_USERNAME", "PROFSUR_VERIFY_PASSWORD"):
+        monkeypatch.setenv(name, "test-only")
+    serving = {stable: 100}
+    events = []
+
+    def cloud(*args, **kwargs):
+        if args[:2] == ("services", "describe"):
+            return {"status": {"url": "https://public.example", "traffic": [
+                *[{"revisionName": key, "percent": value} for key, value in serving.items()],
+                {"revisionName": revision, "tag": f"candidate-{suffix}", "url": "https://canary.example"},
+            ]}}
+        if args[:2] == ("revisions", "describe"):
+            return {
+                "status": {"imageDigest": digest},
+                "metadata": {
+                    "labels": {"integrated-release-policy": f"{profile}-v1"} if args[-1] == revision else {},
+                    "annotations": {"autoscaling.knative.dev/maxScale":
+                                    "2" if visual_status == "prototype_wrong_cap" else "1"},
+                },
+                "spec": {"containers": [{"env": [{"name": "PROFSUR_REQUIRE_SHARED_AUTH", "value": "0"}]}]},
+            }
+        if args[:2] == ("services", "update-traffic"):
+            serving.clear()
+            serving.update({rev: int(pct) for rev, pct in
+                            (part.split("=") for part in args[-1].split(","))})
+            events.append(("traffic", dict(serving)))
+            return {}
+        raise AssertionError(f"Unexpected cloud call {args}")
+
+    def browser(command, **kwargs):
+        events.append(("browser", command[1]))
+        if command[1].endswith("verify_integrated_filings.py"):
+            assert "--smoke" in command
+        if command[1].endswith("verify_unified_roles.py"):
+            assert command[command.index("--account") + 1] == "skumar"
+        if visual_status == "failed" and command[1].endswith("verify_integrated_filings.py"):
+            raise subprocess.CalledProcessError(1, command)
+
+    monkeypatch.setattr(rollout, "cloud", cloud)
+    monkeypatch.setattr(rollout, "observe", lambda *args, **kwargs: {
+        key: {"p95_ms": 1001 if visual_status == "legacy_readiness_slow" and key == "readiness" else 100}
+        for key in rollout.ROUTES})
+    monkeypatch.setattr(rollout.subprocess, "check_output", lambda *args, **kwargs: commit + "\n")
+    monkeypatch.setattr(rollout.subprocess, "run", browser)
+    if visual_status == "wrong_snapshot":
+        with pytest.raises(SystemExit) as error:
+            rollout.main()
+        assert error.value.code == 2 and events == [] and not receipt.exists()
+    elif visual_status == "wrong_canary":
+        with pytest.raises(ValueError, match="Canary receipt"):
+            rollout.main()
+        assert events == []
+    elif visual_status == "prototype_wrong_cap":
+        with pytest.raises(RuntimeError, match="single-instance SQLite"):
+            rollout.main()
+        assert events == []
+    elif visual_status == "legacy_readiness_5xx":
+        with pytest.raises(ValueError, match="Missing credible stable baseline for readiness"):
+            rollout.main()
+        assert events == []
+    elif visual_status == "legacy_readiness_slow":
+        with pytest.raises(RuntimeError, match="readiness p95 exceeded 1000 ms"):
+            rollout.main()
+        assert events == [] and serving == {stable: 100}
+    elif visual_status == "failed":
+        with pytest.raises(subprocess.CalledProcessError):
+            rollout.main()
+        assert events[-1] == ("traffic", {stable: 100})
+        assert json.loads(receipt.read_text(encoding="utf-8"))["status"] == "traffic_rolled_back"
+    else:
+        rollout.main()
+        assert serving == {revision: 100}
+        if prototype:
+            assert [item for item in events if item[0] == "traffic"] == [("traffic", {revision: 100})]
+        assert events[-1][0] == "browser" and events[-1][1].endswith("verify_integrated_filings.py")
+        recorded = json.loads(receipt.read_text(encoding="utf-8"))
+        assert recorded["public_verification"] == "passed"
+        assert recorded["readiness_baseline"] == (
+            "absolute_only_legacy_route_unavailable" if visual_status == "legacy_readiness"
+            else "relative_and_absolute"
+        )
+
+
+@pytest.mark.parametrize(("stable_policy", "requested", "expected"), [
+    (None, False, "full"),
+    ("prototype-v1", False, "smoke"),
+    ("shared-v1", False, "full"),
+    ("prototype-v1", True, "full"),
+])
+def test_first_cloud_replay_policy(stable_policy, requested, expected):
+    assert rollout.cloud_replay_mode(stable_policy, "prototype-v1", requested) == expected
+
+
+def test_prototype_only_cuts_over_once():
+    assert rollout.rollout_stages(promote=True, profile="prototype") == [(0, 0), (100, 900)]
+    assert rollout.rollout_stages(promote=True, profile="shared") == [
+        (0, 0), (5, 600), (25, 600), (100, 900),
+    ]

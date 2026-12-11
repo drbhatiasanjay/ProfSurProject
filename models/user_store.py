@@ -1,9 +1,4 @@
-"""SQLite-backed persistent user store for authentication and security state.
-
-Guarantees that security state (failed_attempts, locked_until, verification_code,
-and code_expires_at) persists atomically in SQLite across process and container
-restarts to prevent brute-force lockout resets.
-"""
+"""Persistent user security state using the configured authentication store."""
 
 from __future__ import annotations
 
@@ -17,19 +12,19 @@ import db
 
 
 class UserStore:
-    """Atomic SQLite-backed user and authentication state store."""
+    """User and authentication state store."""
 
     def __init__(self, db_path: Optional[str] = None):
         self.db_path = db_path
         self.ensure_tables()
 
-    def _get_connection(self) -> sqlite3.Connection:
+    def _get_connection(self) -> sqlite3.Connection | auth._PostgresAuthConnection:
         if self.db_path is not None:
             conn = sqlite3.connect(self.db_path)
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA foreign_keys = ON")
             return conn
-        return db.get_connection()
+        return auth.get_auth_connection()
 
     def ensure_tables(self) -> None:
         conn = self._get_connection()
@@ -44,7 +39,6 @@ class UserStore:
             return None
         conn = self._get_connection()
         try:
-            conn.row_factory = sqlite3.Row
             row = conn.execute(
                 "SELECT * FROM auth_users WHERE username=? OR email=? OR id=?",
                 (cleaned, cleaned, identifier),
@@ -84,23 +78,23 @@ class UserStore:
         if user is None:
             return 0
         now = int(time.time())
-        curr = user.get("failed_attempts")
-        if curr is None:
-            curr = user.get("failed_login_count")
-        attempts = (curr if curr is not None else 0) + 1
-        locked_until = now + lockout_seconds if attempts >= max_failures else None
         conn = self._get_connection()
         try:
-            conn.execute(
+            row = conn.execute(
                 """
                 UPDATE auth_users
-                SET failed_attempts=?, failed_login_count=?, locked_until=?, updated_at=?
+                SET failed_attempts=COALESCE(failed_attempts, failed_login_count, 0)+1,
+                    failed_login_count=COALESCE(failed_attempts, failed_login_count, 0)+1,
+                    locked_until=CASE WHEN COALESCE(failed_attempts, failed_login_count, 0)+1 >= ?
+                                      THEN ? ELSE NULL END,
+                    updated_at=?
                 WHERE id=?
+                RETURNING failed_attempts
                 """,
-                (attempts, attempts, locked_until, now, user["id"]),
-            )
+                (max_failures, now + lockout_seconds, now, user["id"]),
+            ).fetchone()
             conn.commit()
-            return attempts
+            return row["failed_attempts"] if row else 0
         finally:
             conn.close()
 
@@ -183,14 +177,16 @@ class UserStore:
             return False
         conn = self._get_connection()
         try:
-            conn.execute(
+            updated = conn.execute(
                 """
                 UPDATE auth_users
                 SET verification_code=NULL, code_expires_at=NULL, email_verified_at=?, status='password_setup', updated_at=?
-                WHERE id=?
+                WHERE id=? AND verification_code=? AND code_expires_at>=?
                 """,
-                (now, now, user["id"]),
+                (now, now, user["id"], stored_hash, now),
             )
+            if updated.rowcount != 1:
+                return False
             conn.execute(
                 "UPDATE auth_challenges SET consumed_at=? WHERE user_id=? AND purpose=? AND consumed_at IS NULL",
                 (now, user["id"], "email_verification"),

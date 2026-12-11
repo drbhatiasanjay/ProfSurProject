@@ -1,6 +1,5 @@
-ARG REGION=us-east1
-ARG PROJECT_ID=project-required
-FROM ${REGION}-docker.pkg.dev/${PROJECT_ID}/cloud-run-source-deploy/profsur-yash224-unified-base:latest
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
 
 WORKDIR /app
 
