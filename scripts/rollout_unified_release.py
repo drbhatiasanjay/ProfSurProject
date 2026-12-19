@@ -2,22 +2,44 @@
 
 import argparse
 import json
+import math
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
+from hashlib import sha256
 from pathlib import Path
 
-from scripts.unified_release_checks import ROUTES, file_sha256, observe
+from scripts.unified_release_checks import (
+    CLOUD_ROUTES,
+    ROUTES,
+    file_sha256,
+    measure_paired_baseline,
+    observe,
+)
 
 
 def cloud(*args: str, project: str, region: str) -> dict:
+    executable = shutil.which("gcloud.cmd" if os.name == "nt" else "gcloud")
+    if not executable:
+        raise FileNotFoundError("Google Cloud CLI was not found on PATH.")
     result = subprocess.run(
-        ["gcloud", "run", *args, "--project", project, "--region", region, "--format=json", "--quiet"],
+        [executable, "run", *args, "--project", project, "--region", region, "--format=json", "--quiet"],
         check=True, text=True, capture_output=True, timeout=600,
     )
     return json.loads(result.stdout)
+
+
+def cloud_startup_health(revision: dict):
+    probe = revision["spec"]["containers"][0].get("startupProbe", {}).get("httpGet", {})
+    conditions = {c["type"]: c.get("status") for c in revision["status"]["conditions"]}
+    if probe.get("path") != "/healthz" or probe.get("port") != 8080:
+        raise RuntimeError("Cloud Run revision is missing the expected gateway startup probe")
+    if conditions.get("ContainerHealthy") != "True" or conditions.get("Ready") != "True":
+        raise RuntimeError("Cloud Run revision has not passed the gateway startup probe")
+    return {"path": probe["path"], "port": probe["port"], "status": "passed"}
 
 
 def traffic(service: dict) -> dict[str, int]:
@@ -36,6 +58,42 @@ def rollout_stages(*, promote: bool, profile: str) -> list[tuple[int, int]]:
     return [(0, 0), (5, 600), (25, 600), (100, 900)]
 
 
+def baseline_limits(baseline, stable, revision, image):
+    limits = {name: config[2] for name, config in ROUTES.items()}
+    if baseline["revision"] != stable or baseline.get("errors"):
+        raise ValueError("Performance baseline is for a different stable revision or contains failed observations.")
+    paired = baseline.get("measurement") == "interleaved_http"
+    if paired and (baseline.get("candidate_revision") != revision or baseline.get("candidate_image") != image):
+        raise ValueError("Paired performance baseline does not match the candidate revision and image.")
+    readiness = "cloud_run_startup_probe"
+    for name, limit in limits.items():
+        if name == "readiness" and (paired or name not in baseline["routes"]):
+            continue
+        reference = baseline["routes"].get(name, {})
+        if (
+            name == "readiness"
+            and reference.get("availability") == "legacy_not_exposed"
+            and reference.get("path") == ROUTES[name][0]
+            and reference.get("http_status") == 404
+            and 40 <= reference.get("samples", 0)
+        ):
+            readiness = "absolute_only_legacy_route_unavailable"
+            continue
+        p95 = reference.get("p95_ms", 0)
+        if reference.get("samples", 0) < 40 or type(p95) not in (int, float) or not math.isfinite(p95) or p95 <= 0:
+            raise ValueError(f"Missing credible stable baseline for {name}")
+        limits[name] = min(limit, max(100, p95 * 1.25))
+    if paired:
+        for name in CLOUD_ROUTES:
+            reference = baseline["candidate_routes"].get(name, {})
+            p95 = reference.get("p95_ms", 0)
+            if reference.get("samples", 0) < 40 or type(p95) not in (int, float) or not math.isfinite(p95) or p95 <= 0:
+                raise ValueError(f"Missing credible canary baseline for {name}")
+            if limits[name] < p95:
+                raise RuntimeError(f"{name} canary p95 {p95} ms exceeds {limits[name]} ms before traffic changes")
+    return limits, readiness
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project", required=True)
@@ -48,39 +106,56 @@ def main() -> None:
     parser.add_argument("--profile", choices=("prototype", "shared"), default="shared")
     parser.add_argument("--full-cloud-checks", action="store_true")
     parser.add_argument("--canary-receipt", type=Path)
+    parser.add_argument("--verify-canary", action="store_true",
+                        help="Run signed-in checks and record the promotion receipt in this script")
+    parser.add_argument("--publication-evidence", type=Path,
+                        help="Approved Pre-IPO publication evidence for a script-verified canary")
     parser.add_argument("--promote", action="store_true")
-    parser.add_argument("--baseline", type=Path)
+    parser.add_argument("--all-public-roles", action="store_true",
+                        help="Verify all active test profiles after promotion")
+    parser.add_argument("--baseline", type=Path,
+                        help="Reuse a measured stable baseline. Omit to compare stable and canary before promotion.")
     parser.add_argument("--public-yash-source", type=Path)
     parser.add_argument("--public-valuation-db", type=Path)
     args = parser.parse_args()
+    if args.promote and args.verify_canary:
+        parser.error("Verify the zero-traffic canary before requesting promotion.")
+    if args.verify_canary and args.publication_evidence is None:
+        parser.error("Script-only canary verification requires approved publication evidence.")
     if args.promote and args.canary_receipt is None:
         parser.error("Production promotion requires the verified canary receipt.")
-    if args.promote and not (args.public_yash_source and args.public_valuation_db):
-        parser.error("Production promotion requires pinned source and valuation data for public visual verification.")
+    if (args.promote or args.verify_canary) and not (args.public_yash_source and args.public_valuation_db):
+        parser.error("Signed-in verification requires pinned source and valuation data.")
     if not re.fullmatch(r"[^@\s]+@sha256:[0-9a-f]{64}", args.image):
         parser.error("Supply the rehearsed Artifact Registry image digest")
-    if args.promote and args.baseline is None:
-        parser.error("Promotion requires the independently measured stable performance baseline")
-    if args.promote and not all(os.environ.get(key) for key in (
+    if (args.promote or args.verify_canary) and not all(os.environ.get(key) for key in (
         "PROFSUR_ROLE_TEST_PASSWORDS", "PROFSUR_VERIFY_USERNAME", "PROFSUR_VERIFY_PASSWORD",
     )):
-        parser.error("Production verification requires role and dedicated browser credentials.")
+        parser.error("Signed-in verification requires role and dedicated browser credentials.")
     if not args.promote and args.profile == "shared" and not re.fullmatch(
         r"[A-Za-z0-9_-]+:[1-9][0-9]*", args.auth_dsn_secret or "",
     ):
         parser.error("A pinned --auth-dsn-secret version is required for the canary")
     version = json.loads(args.version.read_text(encoding="utf-8"))
     bundle = version["bundle"]
-    if args.promote:
+    if args.promote or args.verify_canary:
         expected_db = bundle["release_inputs"]["databases"]["valuation"]["sha256"]
         if file_sha256(args.public_valuation_db) != expected_db:
-            parser.error("Public verification requires the rehearsed valuation snapshot.")
+            parser.error("Signed-in verification requires the rehearsed valuation snapshot.")
         public_commit = subprocess.check_output(
             ["git", "-C", str(args.public_yash_source), "rev-parse", "HEAD"],
             text=True, timeout=20,
         ).strip()
         if public_commit != version["modules"]["yash224"]["commit"]:
-            parser.error("Public verification requires the rehearsed Pre-IPO source revision.")
+            parser.error("Signed-in verification requires the rehearsed Pre-IPO source revision.")
+    if args.verify_canary:
+        subprocess.run(
+            [sys.executable, "-m", "scripts.check_bii_publication_evidence",
+             "--evidence", str(args.publication_evidence.resolve(strict=True)),
+             "--database", str(args.public_valuation_db.resolve(strict=True)),
+             "--yash-commit", public_commit, "--valuation-sha256", expected_db],
+            cwd=args.public_yash_source, check=True, timeout=120,
+        )
     suffix = bundle["revision_suffix"]
     if not re.fullmatch(r"r\d{8}-\d{6}-[0-9a-f]{8}", suffix):
         parser.error("Invalid staged revision suffix")
@@ -111,38 +186,18 @@ def main() -> None:
             or canary_proof.get("cloud_replay") not in ("full", mode)
         ):
             raise ValueError("Canary receipt does not establish browser verification for this rollout.")
-    limits = {name: config[2] for name, config in ROUTES.items()}
-    readiness_baseline = "relative_and_absolute"
-    if args.baseline:
-        baseline = json.loads(args.baseline.read_text(encoding="utf-8"))
-        if baseline["revision"] != stable:
-            raise ValueError("Performance baseline was collected against a different stable revision")
-        if baseline.get("errors"):
-            raise ValueError("Performance baseline has failed route observations")
-        for name, limit in limits.items():
-            reference = baseline["routes"][name]
-            if (
-                name == "readiness"
-                and reference.get("availability") == "legacy_not_exposed"
-                and reference.get("path") == ROUTES[name][0]
-                and reference.get("http_status") == 404
-                and reference["samples"] >= 40
-            ):
-                readiness_baseline = "absolute_only_legacy_route_unavailable"
-                continue
-            if reference["samples"] < 40 or not reference.get("p95_ms", 0) > 0:
-                raise ValueError(f"Missing credible stable baseline for {name}")
-            limits[name] = min(limit, max(100, reference["p95_ms"] * 1.25))
     receipt = {
         "image": args.image, "revision": revision, "stable": stable, "policy": policy,
         "cloud_replay": canary_proof["cloud_replay"] if args.promote else mode,
         "observations": [], "status": "pending",
     }
-    if args.promote:
-        receipt["readiness_baseline"] = readiness_baseline
     args.receipt.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
-    tag = f"candidate-{suffix}"
-    if not args.promote:
+    tag = "candidate-" + sha256(suffix.encode("ascii")).hexdigest()[:12]
+    canary_exists = any(
+        item.get("revisionName") == revision and item.get("tag") == tag
+        for item in current["status"]["traffic"]
+    )
+    if not args.promote and not canary_exists:
         if args.profile == "prototype":
             auth_flags = [
                 "--update-env-vars", "PROFSUR_REQUIRE_SHARED_AUTH=0",
@@ -192,6 +247,21 @@ def main() -> None:
     traffic_changed = False
     expected = prior
     try:
+        limits = {name: config[2] for name, config in ROUTES.items()}
+        if args.baseline:
+            baseline = json.loads(args.baseline.read_text(encoding="utf-8"))
+        elif args.promote:
+            cloud_startup_health(deployed)
+            baseline = measure_paired_baseline(
+                state["status"]["url"], canary, stable, revision, args.image, version
+            )
+            baseline_file = args.receipt.with_suffix(".baseline.json")
+            baseline_file.write_text(json.dumps(baseline, indent=2) + "\n", encoding="utf-8")
+        else:
+            baseline = None
+        if baseline is not None:
+            limits, receipt["readiness_baseline"] = baseline_limits(baseline, stable, revision, args.image)
+            receipt["performance_baseline"] = baseline
         for percent, seconds in rollout_stages(promote=args.promote, profile=args.profile):
             if traffic(describe()) != expected:
                 raise RuntimeError("Traffic changed outside this release")
@@ -209,18 +279,44 @@ def main() -> None:
                 else:
                     raise RuntimeError(f"Traffic did not converge to {expected}")
             probe_url = describe()["status"]["url"] if percent == 100 else canary
-            metrics = observe(probe_url, version, samples=40, concurrency=7, duration=seconds)
+            receipt["cloud_startup_health"] = cloud_startup_health(
+                cloud("revisions", "describe", revision, **target)
+            )
+            metrics = observe(probe_url, version, samples=40, concurrency=7, duration=seconds, cloud_run=True)
             receipt["observations"].append({"traffic_percent": percent, "metrics": metrics})
             for name, result in metrics.items():
                 limit = limits[name]
                 if result["p95_ms"] > limit:
-                    raise RuntimeError(f"{name} p95 exceeded {limit} ms at {percent}% traffic")
+                    raise RuntimeError(
+                        f"{name} p95 exceeded {limit} ms at {percent}% traffic (measured {result['p95_ms']} ms)"
+                    )
+        if args.verify_canary:
+            role_command = [
+                sys.executable, "-m", "scripts.verify_unified_roles",
+                "--url", canary, "--output", str(args.receipt.parent / "canary-roles"),
+            ]
+            filing_command = [
+                sys.executable, "-m", "scripts.verify_integrated_filings",
+                "--url", canary, "--version", str(args.version),
+                "--yash-source", str(args.public_yash_source),
+                "--valuation-db", str(args.public_valuation_db),
+                "--output", str(args.receipt.parent / "canary-filings"), "--verify-exports",
+            ]
+            if mode == "smoke":
+                role_command.extend(("--account", "skumar"))
+                filing_command.append("--smoke")
+            subprocess.run(role_command, check=True, timeout=420)
+            subprocess.run(filing_command, check=True, timeout=1200)
+            if traffic(describe()) != prior:
+                raise RuntimeError("Serving traffic changed during zero-traffic canary verification")
+            receipt["cloud_browser_verified"] = True
         if args.promote:
             public = describe()["status"]["url"]
+            role_scope = () if args.all_public_roles else ("--account", "skumar")
             subprocess.run(
                 [sys.executable, str(Path(__file__).with_name("verify_unified_roles.py")),
-                 "--url", public, "--account", "skumar", "--output", str(args.receipt.parent / "public-roles")],
-                check=True, timeout=240,
+                 "--url", public, *role_scope, "--output", str(args.receipt.parent / "public-roles")],
+                check=True, timeout=420 if args.all_public_roles else 240,
             )
             subprocess.run(
                 [sys.executable, str(Path(__file__).with_name("verify_integrated_filings.py")),
@@ -232,8 +328,9 @@ def main() -> None:
             )
             receipt["public_verification"] = "passed"
         receipt["status"] = "promoted" if args.promote else "canary_verified"
-    except (Exception, KeyboardInterrupt):
+    except (Exception, KeyboardInterrupt) as error:
         receipt["status"] = "failed"
+        receipt["failure"] = {"type": type(error).__name__, "reason": str(error)}
         if traffic_changed:
             serving = traffic(describe())
             if serving != prior:

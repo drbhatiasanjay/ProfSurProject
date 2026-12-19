@@ -20,7 +20,7 @@ def test_requires_master_only_production_review_and_correct_runner(monkeypatch):
     }
     for name, variables in (
         ("unified-canary", setup.CANARY_VARIABLES),
-        ("unified-production", setup.COMMON_VARIABLES | {"UNIFIED_STABLE_BASELINE"}),
+        ("unified-production", setup.COMMON_VARIABLES),
     ):
         base = f"repos/test/project/environments/{name}"
         responses[base + "/deployment-branch-policies?per_page=100"] = {

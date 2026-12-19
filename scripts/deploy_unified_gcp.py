@@ -68,6 +68,12 @@ def sync_dir(src: Path, dst: Path) -> None:
             "secrets*.toml",
             "*.duckdb",
             "*.duckdb.wal",
+            "*.db",
+            "*.db-*",
+            "*.sqlite",
+            "*.sqlite-*",
+            "*.sqlite3",
+            "*.sqlite3-*",
         ),
     )
 
@@ -118,170 +124,7 @@ def sync_yash_to_candidate(yash_src: Path, cand_dst: Path) -> None:
     for name in ("package.json", "package-lock.json", "vite.config.ts", "tsconfig.json", "index.html"):
         shutil.copy2(yash_fe_src.parent / name, cand_fe_src.parent / name)
 
-    # 3. Ensure HeaderTicker.tsx has the clean dynamic gateway link with zero hardcoded URLs
-    ticker_file = cand_fe_src / "components" / "HeaderTicker.tsx"
-    if ticker_file.exists():
-        ticker_txt = ticker_file.read_text(encoding="utf-8")
-        clean_fn = """  const getWorkspaceUrl = (): string => {
-    const envUrl = (import.meta as any).env?.VITE_GATEWAY_URL;
-    if (envUrl) return envUrl;
-    return '/?workspace=gateway';
-  };"""
-        ticker_txt = re.sub(
-            r"const getWorkspaceUrl = \(\): string => \{[\s\S]*?\n  \};",
-            clean_fn.strip(),
-            ticker_txt,
-        )
-        ticker_file.write_text(ticker_txt, encoding="utf-8")
-        print("  [patch] Injected clean dynamic gateway link into HeaderTicker.tsx")
-
-    # 4. Overlay FIBO Knowledge Graph Studio and 13 KG components from ProfSurProject
-    profsur_root = Path(__file__).resolve().parent.parent
-    profsur_kg_vault = profsur_root / "frontend" / "src" / "components" / "vaults" / "KnowledgeGraphStudioVault.tsx"
-    profsur_kg_dir = profsur_root / "frontend" / "src" / "components" / "vaults" / "kg"
-
-    cand_vaults_dir = cand_fe_src / "components" / "vaults"
-    cand_kg_dir = cand_vaults_dir / "kg"
-
-    if profsur_kg_vault.exists():
-        shutil.copy2(profsur_kg_vault, cand_vaults_dir / "KnowledgeGraphStudioVault.tsx")
-        print("  [kg-overlay] Overlaid KnowledgeGraphStudioVault.tsx (1106 lines) from ProfSurProject")
-
-    if profsur_kg_dir.exists():
-        cand_kg_dir.mkdir(parents=True, exist_ok=True)
-        sync_dir(profsur_kg_dir, cand_kg_dir)
-        print("  [kg-overlay] Overlaid 13 FIBO KG components from ProfSurProject/frontend/src/components/vaults/kg")
-
-    # 5. Ensure terminal.ts has bi-temporal and KG types
-    types_file = cand_fe_src / "types" / "terminal.ts"
-    if types_file.exists():
-        types_txt = types_file.read_text(encoding="utf-8")
-        if "TemporalGraphDiffResult" not in types_txt:
-            profsur_types_file = profsur_root / "frontend" / "src" / "types" / "terminal.ts"
-            if profsur_types_file.exists():
-                profsur_types_txt = profsur_types_file.read_text(encoding="utf-8")
-                # Extract Milestone 19 block
-                m19_idx = profsur_types_txt.find("// MILESTONE 19: BI-TEMPORAL KNOWLEDGE GRAPH CONTRACTS")
-                if m19_idx != -1:
-                    m19_block = profsur_types_txt[m19_idx:]
-                    types_file.write_text(types_txt + "\n\n" + m19_block, encoding="utf-8")
-                    print("  [kg-overlay] Appended Milestone 19 Bi-Temporal types to types/terminal.ts")
-
-    # 6. Ensure dataService.ts has full KG API functions and interfaces
-    ds_file = cand_fe_src / "services" / "dataService.ts"
-    if ds_file.exists():
-        ds_txt = ds_file.read_text(encoding="utf-8")
-        if "TemporalGraphDiffResult" not in ds_txt:
-            ds_txt = "import type { TemporalGraphMutation, TemporalGraphDiffResult } from '../types/terminal';\n" + ds_txt
-        if "simulateContagion" not in ds_txt:
-            profsur_ds_file = profsur_root / "frontend" / "src" / "services" / "dataService.ts"
-            if profsur_ds_file.exists():
-                profsur_ds_txt = profsur_ds_file.read_text(encoding="utf-8")
-                fn_idx = profsur_ds_txt.find("// Milestone 14: Cross-Section Contagion & Shock Simulation Engine")
-                if fn_idx != -1:
-                    fn_block = profsur_ds_txt[fn_idx:]
-                    ds_txt = ds_txt + "\n\n" + fn_block
-                    print("  [kg-overlay] Appended full Milestone 14-19 KG client suite to services/dataService.ts")
-        ds_file.write_text(ds_txt, encoding="utf-8")
-
-    # 7. Wire KnowledgeGraphStudioVault into App.tsx (replace KNOWLEDGE_GRAPH_SOURCE_UNAVAILABLE)
-    cand_app_file = cand_fe_src / "App.tsx"
-    if cand_app_file.exists():
-        app_txt = cand_app_file.read_text(encoding="utf-8")
-        if "TerminalErrorBoundary" not in app_txt:
-            app_txt = "import { TerminalErrorBoundary } from './components/shared/TerminalErrorBoundary';\n" + app_txt
-        if "KnowledgeGraphStudioVault" not in app_txt:
-            app_txt = "import { KnowledgeGraphStudioVault } from './components/vaults/KnowledgeGraphStudioVault';\n" + app_txt
-        
-        # Replace fallback placeholder with full KG view
-        kg_target = re.search(r"\{(?P<panel_view>contentView|activeView) === 'knowledge_graph' \? \([\s\S]*?\) : \(", app_txt)
-        if kg_target and "KNOWLEDGE_GRAPH_SOURCE_UNAVAILABLE" in kg_target.group(0):
-            kg_replacement = """{activeView === 'knowledge_graph' ? (
-            <main ref={mainScrollRef} className="flex-1 p-3 lg:p-4 overflow-y-auto min-h-0 h-full flex flex-col bg-[#070B11]">
-              <div className="w-full flex-1 flex flex-col space-y-3 min-h-0">
-                <div className="rounded-xl border border-indigo-500/40 bg-gradient-to-r from-indigo-950/70 via-[#0E1522] to-cyan-950/60 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-lg shrink-0">
-                  <div className="flex items-center gap-3">
-                    <div className="w-8 h-8 rounded-lg bg-indigo-600/30 border border-indigo-500/60 flex items-center justify-center text-indigo-300 font-mono font-bold text-xs">
-                      KG
-                    </div>
-                    <div>
-                      <div className="text-xs font-bold font-mono text-slate-100 flex items-center gap-2">
-                        <span>SECTION VI: FIBO KNOWLEDGE GRAPH &amp; ONTOLOGY WORKBENCH</span>
-                        <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-950 text-emerald-400 border border-emerald-800 font-bold">FULL-PAGE VIEW</span>
-                        <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-indigo-950 text-indigo-300 border border-indigo-800">PORT 5173 ONLINE</span>
-                      </div>
-                      <div className="text-[11px] text-slate-400 font-mono">
-                        Dual Persona Studio · 25 Cypher Queries · 84 Canonical Formula Lineages · In-App PDF Bounding Box Drawer
-                      </div>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <a
-                      href="?vault=knowledge_graph"
-                      className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-mono text-xs font-bold flex items-center gap-1.5 transition-all shadow-md cursor-pointer"
-                      title="Open Dedicated Knowledge Graph Studio Canvas"
-                    >
-                      <span>Open KG Studio Canvas</span>
-                      <span>↗</span>
-                    </a>
-                  </div>
-                </div>
-                <div className="flex-1 min-h-[780px] w-full flex flex-col">
-                  <TerminalErrorBoundary fallbackTitle="FIBO Knowledge Graph Studio">
-                    <KnowledgeGraphStudioVault issuerSymbol={selectedSymbol} />
-                  </TerminalErrorBoundary>
-                </div>
-              </div>
-            </main>
-          ) : ("""
-            kg_replacement = kg_replacement.replace("activeView ===", f"{kg_target['panel_view']} ===", 1)
-            app_txt = app_txt.replace(kg_target.group(0), kg_replacement, 1)
-            cand_app_file.write_text(app_txt, encoding="utf-8")
-            print("  [kg-overlay] Replaced placeholder with full KnowledgeGraphStudioVault in App.tsx")
-
-    # 8. Copy missing backend KG models & version telemetry to candidate
-    profsur_models = profsur_root / "models"
-    cand_models = cand_dst / "models"
-    for pyfile in yash_backend_overlays(profsur_models):
-        if pyfile.exists():
-            dst_target = cand_models / pyfile.name
-            if not dst_target.exists():
-                shutil.copy2(pyfile, dst_target)
-                print(f"  [kg-overlay] Added candidate model: {pyfile.name}")
-
-    # 9. Ensure candidate frontend has typed vite-env.d.ts
-    cand_vite_env = cand_fe_src / "vite-env.d.ts"
-    cand_vite_env.write_text(
-        '/// <reference types="vite/client" />\n\n'
-        'interface ImportMetaEnv {\n'
-        '  readonly VITE_BUNDLE_VERSION?: string;\n'
-        '  readonly VITE_BUNDLE_BUILT_AT?: string;\n'
-        '  readonly VITE_BUNDLE_COMMIT?: string;\n'
-        '  readonly VITE_PROFSUR_VERSION?: string;\n'
-        '  readonly VITE_YASH_VERSION?: string;\n'
-        '  readonly VITE_KG_VERSION?: string;\n'
-        '  readonly VITE_GATEWAY_URL?: string;\n'
-        '  readonly VITE_PRE_IPO_URL?: string;\n'
-        '}\n\n'
-        'interface ImportMeta {\n'
-        '  readonly env: ImportMetaEnv;\n'
-        '}\n',
-        encoding="utf-8",
-    )
-
-    # 10. Inject live version chip into Yash224 HeaderTicker.tsx
-    if ticker_file.exists():
-        t_src = ticker_file.read_text(encoding="utf-8")
-        if "YASH224 v3.5.2" not in t_src:
-            badge_code = (
-                '<div className="hidden sm:flex items-center gap-1.5 px-2 py-0.5 rounded bg-emerald-950/70 border border-emerald-700/50 font-mono text-[10px] text-emerald-300">\n'
-                '            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />\n'
-                '            <span>YASH224 v3.5.2</span>\n'
-                '          </div>\n\n          <button\n            onClick={onRefresh}'
-            )
-            t_src = t_src.replace('<button\n            onClick={onRefresh}', badge_code)
-            ticker_file.write_text(t_src, encoding="utf-8")
-            print("  [patch] Injected YASH224 v3.5.2 version chip into candidate HeaderTicker.tsx")
+    verify_staged_frontend(yash_fe_src, cand_fe_src)
 
     print("  [sync] Yash224 synchronization complete.")
 
@@ -429,8 +272,10 @@ def stage_bundle(
     yash_candidate: Path,
     yash_val_db: Path,
     telemetry_data: dict[str, Any] | None = None,
-    fast_mode: bool = True,
+    fast_mode: bool = False,
 ) -> None:
+    if fast_mode:
+        raise ValueError("Unified release staging requires both reviewed database snapshots.")
     print(f"[3/6] Staging unified bundle into {stage_dir} (fast_mode={fast_mode})...", flush=True)
     profsur_app = stage_dir / "profsur_app"
     yash_app = stage_dir / "yash224_app"
@@ -462,19 +307,10 @@ def stage_bundle(
         (yash_app / "version.json").write_text(v_json_str, encoding="utf-8")
         print(f"  [version] Written version.json ({telemetry_data['bundle']['release_id']}) to staging targets.")
 
-    if fast_mode:
-        print("  [fast-mode] Static CMIE database (capital_structure.db, ~150MB) will be restored in Cloud Build.")
-        # Only unlink static 150MB capital_structure.db to save upload bandwidth
-        cs_db = profsur_app / "capital_structure.db"
-        if cs_db.exists():
-            cs_db.unlink()
-        # Ensure dynamic valuation.db is staged locally so fresh schemas and tables deploy immediately
-        if yash_val_db.exists():
-            shutil.copy2(yash_val_db, yash_app / "data" / "valuation.db")
-            print(f"  [fast-mode] Dynamic pre-IPO database staged from {yash_val_db} ({yash_val_db.stat().st_size / (1024*1024):.1f} MB).")
-    else:
-        shutil.copy2(profsur_candidate / "capital_structure.db", profsur_app / "capital_structure.db")
-        shutil.copy2(yash_val_db, yash_app / "data" / "valuation.db")
+    databases = stage_dir / "databases"
+    databases.mkdir()
+    shutil.copy2(profsur_candidate / "capital_structure.db", databases / "capital_structure.db")
+    shutil.copy2(yash_val_db, databases / "valuation.db")
 
     # Clean heavyweight ML weights from staged bundle to keep upload lightweight (~48MB vs 1.2GB)
     docling_dir = yash_app / "data" / "docling-models"
@@ -662,12 +498,8 @@ def require_reviewed_yash_source(source: Path, expected_commit: str) -> str:
     return head
 
 
-def yash_backend_overlays(models: Path) -> list[Path]:
-    return [*sorted(models.glob("pre_ipo_*.py")), models / "version_telemetry.py"]
-
-
 def verify_staged_yash_source(
-    source: Path, staged_app: Path, profsur_models: Path | None = None
+    source: Path, staged_app: Path
 ) -> None:
     """Bind staged Python and SQL to the reviewed checkout, excluding runtime data."""
     folders = ("api", "models", "backend_engine", "data")
@@ -679,10 +511,6 @@ def verify_staged_yash_source(
         if Path(os.fsdecode(name)).suffix in {".py", ".sql"}
     }
     inputs = {path: source / path for path in expected}
-    if profsur_models is not None:
-        for overlay in yash_backend_overlays(profsur_models):
-            if overlay.is_file():
-                inputs.setdefault(Path("models") / overlay.name, overlay)
     actual = {
         path.relative_to(staged_app)
         for folder in folders
@@ -821,7 +649,7 @@ def main() -> int:
     now_utc = datetime.now(timezone.utc)
     rev_suffix = f"r{now_utc.strftime('%Y%m%d-%H%M%S')}-{profsur_head[:8]}"
 
-    telemetry = get_version_telemetry(yash_commit=yash_commit)
+    telemetry = get_version_telemetry(yash_commit=yash_commit, cmie_db=args.cmie_db)
     telemetry["modules"]["profsur"]["commit"] = profsur_head
     telemetry["modules"]["kg"]["commit"] = profsur_head
     telemetry["bundle"]["revision_suffix"] = rev_suffix
@@ -855,7 +683,7 @@ def main() -> int:
     preflight(project, args.profsur_candidate, args.yash_candidate, args.stage_dir, args.yash_valuation_db, skip_deploy=args.skip_deploy)
     npm = "npm.cmd" if os.name == "nt" else "npm"
     for frontend in (args.profsur_candidate / "frontend-react", args.yash_candidate / "frontend"):
-        run(f"{npm} ci --no-audit --no-fund", cwd=frontend, shell=True)
+        run(f"{npm} ci --prefer-offline --no-audit --no-fund", cwd=frontend, shell=True)
     stage_shared_ui(args.shared_ui_source, args.yash_candidate / "frontend", args.shared_ui_sha256)
     build_frontends(args.profsur_candidate, args.yash_candidate, version_env=version_env)
     preipo_dist = args.yash_candidate / "frontend" / "dist"
@@ -884,10 +712,10 @@ def main() -> int:
         or subprocess.check_output([*git, "status", "--porcelain"], text=True, timeout=30).strip()
     ):
         raise RuntimeError("ProfSur source changed during unified staging.")
-    verify_staged_yash_source(yash_source, args.stage_dir / "yash224_app", repo_root / "models")
+    verify_staged_yash_source(yash_source, args.stage_dir / "yash224_app")
     for key, relative in (
-        ("cmie", "profsur_app/capital_structure.db"),
-        ("valuation", "yash224_app/data/valuation.db"),
+        ("cmie", "databases/capital_structure.db"),
+        ("valuation", "databases/valuation.db"),
     ):
         if file_sha256(args.stage_dir / relative) != database_inputs[key]["sha256"]:
             raise RuntimeError(f"{key} database snapshot changed during staging.")

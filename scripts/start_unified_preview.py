@@ -18,6 +18,8 @@ def main() -> None:
     parser.add_argument("--valuation-db", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--runtime-env", type=Path)
+    parser.add_argument("--verify-exports", action="store_true")
+    parser.add_argument("--memory", default="4g", help="Match the target Cloud Run memory limit")
     parser.add_argument("--port", type=int, default=0, help="Loopback port, or zero to allocate one")
     args = parser.parse_args()
     if not re.fullmatch(r"(?:[^@\s]+@)?sha256:[0-9a-f]{64}", args.image):
@@ -31,7 +33,7 @@ def main() -> None:
     options = ["--env-file", str(args.runtime_env)] if args.runtime_env else []
     binding = f"127.0.0.1:{args.port if args.port else ''}:8080"
     container = subprocess.check_output(
-        ["docker", "run", "--rm", "-d", "--cpus", "2", "--memory", "2g",
+        ["docker", "run", "--rm", "-d", "--cpus", "2", "--memory", args.memory,
          "-p", binding, *options, args.image], text=True, timeout=150,
     ).strip()
     verified = False
@@ -51,11 +53,12 @@ def main() -> None:
                     raise RuntimeError("The gateway or one of its backends did not become ready") from None
                 time.sleep(1)
         verification = Path(__file__).with_name("verify_integrated_filings.py")
-        subprocess.run(
-            [sys.executable, str(verification), "--url", base, "--version", str(args.version),
-             "--yash-source", str(args.yash_source), "--valuation-db", str(args.valuation_db),
-             "--output", str(args.output)], check=True, timeout=1200,
-        )
+        command = [sys.executable, str(verification), "--url", base, "--version", str(args.version),
+                   "--yash-source", str(args.yash_source), "--valuation-db", str(args.valuation_db),
+                   "--output", str(args.output)]
+        if args.verify_exports:
+            command.append("--verify-exports")
+        subprocess.run(command, check=True, timeout=1200)
         verified = True
         print(f"Verified integrated preview: {base}/")
         print(f"Container: {container}")

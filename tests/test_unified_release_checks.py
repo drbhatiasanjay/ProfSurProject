@@ -1,6 +1,7 @@
 import json
 import sqlite3
 import sys
+from hashlib import sha256
 from shutil import copy2
 
 import pytest
@@ -101,8 +102,11 @@ def test_failed_progressive_probe_restores_exact_prior_revision(tmp_path, monkey
 
     def cloud(*args, **_target):
         if args[:2] == ("revisions", "describe"):
-            return {"status": {"imageDigest": digest},
-                    "metadata": {"labels": {"integrated-release-policy": "shared-v1"}}}
+            return {"status": {"imageDigest": digest, "conditions": [
+                    {"type": "Ready", "status": "True"}, {"type": "ContainerHealthy", "status": "True"},
+                    ]},
+                    "metadata": {"labels": {"integrated-release-policy": "shared-v1"}},
+                    "spec": {"containers": [{"startupProbe": {"httpGet": {"path": "/healthz", "port": 8080}}}]}}
         if args[:2] == ("services", "update-traffic"):
             split = dict(part.split("=") for part in args[-1].split(","))
             state.clear()
@@ -111,10 +115,11 @@ def test_failed_progressive_probe_restores_exact_prior_revision(tmp_path, monkey
             return {}
         return {"status": {"traffic": [
             *({"revisionName": name, "percent": percent} for name, percent in state.items()),
-            {"revisionName": revision, "tag": f"candidate-{suffix}", "url": "https://canary.example"},
+            {"revisionName": revision, "tag": "candidate-" + sha256(suffix.encode("ascii")).hexdigest()[:12], "url": "https://canary.example"},
         ]}}
 
-    def observe(_url, _version, *, samples, concurrency, duration):
+    def observe(_url, _version, *, samples, concurrency, duration, cloud_run):
+        assert cloud_run is True
         if duration:
             raise ValueError("Candidate backend returned HTTP 503")
         return {"readiness": {"samples": samples, "p95_ms": 50, "limit_ms": 1000}}
@@ -125,3 +130,34 @@ def test_failed_progressive_probe_restores_exact_prior_revision(tmp_path, monkey
         rollout.main()
     assert splits == [{revision: 5, stable: 95}, {stable: 100}]
     assert json.loads(receipt.read_text(encoding="utf-8"))["status"] == "traffic_rolled_back"
+
+
+def test_paired_baseline_interleaves_hosts_and_rejects_unexpected_stable(monkeypatch):
+    from scripts import unified_release_checks as checks
+
+    suffix = "r20261219-091350-aaaaaaaa"
+    stable = f"profsur-yash224-unified-{suffix}"
+    candidate = {
+        "bundle": {"revision_suffix": "r20261220-091350-bbbbbbbb", "shared_ui_sha256": "c"},
+        "modules": {module: {"commit": "x"} for module in ("profsur", "yash224", "kg")},
+    }
+    candidate["bundle"]["release_inputs"] = {"databases": "example"}
+    observed = []
+
+    def probe(url, name, verify):
+        if name == "version":
+            observed.append(url)
+            verify(candidate if url == "candidate" else {"bundle": {"revision_suffix": suffix}})
+        return 50 if url == "candidate" else 60
+
+    monkeypatch.setattr(checks, "PAIRED_SAMPLES", 2)
+    monkeypatch.setattr(checks.time, "sleep", lambda delay: None)
+    monkeypatch.setattr(checks, "probe_route", probe)
+    args = ("stable", "candidate", stable, "new-revision", "image", candidate)
+    pair = checks.measure_paired_baseline(*args)
+    assert observed == ["stable", "candidate", "candidate", "stable"]
+    assert set(pair["routes"]) == set(checks.CLOUD_ROUTES)
+    assert pair["routes"]["profsur"]["samples"] == 2
+    assert pair["candidate_routes"]["profsur"]["p95_ms"] == 50
+    with pytest.raises(ValueError, match="pinned baseline revision"):
+        checks.measure_paired_baseline("stable", "candidate", "wrong-stable", *args[3:])
