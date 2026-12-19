@@ -36,6 +36,10 @@ def database_identity(path: Path, expected_sha256: str) -> dict:
     with sqlite3.connect(f"{path.as_uri()}?mode=ro&immutable=1", uri=True) as db:
         if db.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
             raise ValueError(f"{path.name} failed SQLite quick_check")
+        violation = db.execute("PRAGMA foreign_key_check").fetchone()
+        if violation is not None:
+            table, _, parent, _ = violation
+            raise ValueError(f"{path.name} has a foreign-key violation in {table} referencing {parent}")
         schema = db.execute(
             "SELECT type, name, sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY type, name"
         ).fetchall()

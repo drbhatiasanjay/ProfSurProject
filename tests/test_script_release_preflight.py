@@ -1,0 +1,68 @@
+from io import BytesIO
+import sqlite3
+from zipfile import ZipFile
+
+import pytest
+
+from scripts.deploy_unified_gcp import stage_bundle, sync_yash_to_candidate
+from scripts.unified_release_checks import database_identity, file_sha256
+from scripts.verify_integrated_filings import export_identity, export_refusal
+
+
+def test_yash_sync_keeps_reviewed_frontend_and_models(tmp_path):
+    source, candidate = tmp_path / "source", tmp_path / "candidate"
+    ticker = source / "frontend/src/components/HeaderTicker.tsx"
+    ticker.parent.mkdir(parents=True)
+    ticker.write_text("const getWorkspaceUrl = () => '/?workspace=gateway';", encoding="utf-8")
+    for name in ("package.json", "package-lock.json", "vite.config.ts", "tsconfig.json", "index.html"):
+        (source / "frontend" / name).touch()
+    (source / "models").mkdir()
+    (source / "models/owned.py").touch()
+    sync_yash_to_candidate(source, candidate)
+    assert (candidate / ticker.relative_to(source)).read_bytes() == ticker.read_bytes()
+    assert [path.name for path in (candidate / "models").iterdir()] == ["owned.py"]
+
+
+def test_staging_separates_reviewed_databases_from_application_layers(tmp_path):
+    stage, profsur, yash = [tmp_path / name for name in ("stage", "profsur", "yash")]
+    for app, frontend in ((profsur, "frontend-react"), (yash, "frontend")):
+        dist = app / frontend / "dist"
+        dist.mkdir(parents=True)
+        (dist / "index.html").write_text("built", encoding="utf-8")
+    cmie = profsur / "capital_structure.db"
+    valuation = tmp_path / "valuation.db"
+    cmie.write_bytes(b"approved CMIE")
+    valuation.write_bytes(b"approved valuation")
+    (yash / "data").mkdir()
+    (yash / "data/test_sample.db").touch()
+    stage_bundle(stage, profsur, yash, valuation, fast_mode=False)
+    assert (stage / "databases/capital_structure.db").read_bytes() == cmie.read_bytes()
+    assert (stage / "databases/valuation.db").read_bytes() == valuation.read_bytes()
+    assert not list((stage / "yash224_app").rglob("*.db"))
+    assert not list((stage / "profsur_app").rglob("*.db"))
+
+
+def test_database_preflight_reports_orphaned_rows(tmp_path):
+    path = tmp_path / "snapshot.db"
+    with sqlite3.connect(path) as db:
+        db.executescript(
+            "create table users(id integer primary key);"
+            "create table challenges(user_id integer references users(id));"
+            "insert into challenges values (1);"
+        )
+    with pytest.raises(ValueError, match="foreign-key violation in challenges referencing users"):
+        database_identity(path, file_sha256(path))
+
+
+def test_diagnostic_export_contract_requires_watermark_and_the_selected_hash():
+    digest = "e" * 64
+    book = BytesIO()
+    with ZipFile(book, "w") as archive:
+        archive.writestr("xl/worksheets/sheet1.xml", f"<f>SHEET()</f>{digest} DIAGNOSTIC DRAFT EXPORT")
+    assert export_identity("excel", book.getvalue(), digest, diagnostic=True)
+    assert not export_identity("excel", book.getvalue(), digest)
+    assert not export_identity("excel", book.getvalue(), "a" * 64, diagnostic=True)
+    refusal = {"detail": {"code": "EXPORT_EVIDENCE_UNAVAILABLE", "message": "Awaiting evidence",
+                          "evidence_status": "HISTORICAL_PEER_DATA_UNAVAILABLE"}}
+    assert export_refusal("excel", refusal) == ("Awaiting evidence", True)
+    assert export_refusal("pdf", refusal) == ("Awaiting evidence", False)

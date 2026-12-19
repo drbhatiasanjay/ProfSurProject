@@ -13,12 +13,17 @@ from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
-from zipfile import ZipFile
+from zipfile import BadZipFile, ZipFile
 
 from playwright.async_api import async_playwright
+if __package__:
+    from .unified_release_checks import file_sha256
+else:
+    from unified_release_checks import file_sha256
 
 PATTERN = re.compile(r"not.calculated|not.disclosed|not.applicable|unavailable|insufficient|missing|pending|not.verified|not.extracted|error", re.I)
 SMOKE_VIEWS = {"corporate_foundations", "executive_summary_verdict", "pdf_evidence"}
+DIAGNOSTIC_EVIDENCE_GAPS = {"VALUATION_RANGE_UNAVAILABLE", "HISTORICAL_PEER_DATA_UNAVAILABLE"}
 DEEP_LINK_TABS = {
     "peer_comps": ("peer_matrix", "sector_comparison", "competitor_arena"),
     "ipo_valuation_risk": ("ipo_valuation", "post_ipo_impact"),
@@ -62,7 +67,7 @@ def inputs(args):
     return filings, views
 
 
-def export_identity(kind, content, digest):
+def export_identity(kind, content, digest, *, diagnostic=False):
     if kind == "pdf":
         from pypdf import PdfReader
 
@@ -77,7 +82,17 @@ def export_identity(kind, content, digest):
         if kind == "pptx":
             return digest.encode() in corpus and all(f"CP{i:02d}".encode() in corpus for i in range(1, 13))
         has_formula = re.search(rb"<f(?:\s|>)", corpus) is not None
-        return digest.encode() in corpus and has_formula
+        draft = b"DIAGNOSTIC DRAFT EXPORT" in corpus
+        return digest.encode() in corpus and has_formula and draft == diagnostic
+
+
+def export_refusal(kind, payload):
+    detail = payload.get("detail")
+    if not isinstance(detail, dict) or detail.get("code") != "EXPORT_EVIDENCE_UNAVAILABLE":
+        return None, False
+    reason = detail.get("message") or detail.get("reason")
+    diagnostic = kind == "excel" and detail.get("evidence_status") in DIAGNOSTIC_EVIDENCE_GAPS
+    return reason if isinstance(reason, str) and reason.strip() else None, diagnostic
 
 
 async def main(args):
@@ -89,8 +104,7 @@ async def main(args):
     release = expected["bundle"].get("release_inputs")
     expected_db = preview["valuation_db_sha256"] if preview else release["databases"]["valuation"]["sha256"]
     expected_index = preview["preipo_index_sha256"] if preview else release["frontends"]["preipo"]["index_sha256"]
-    with args.valuation_db.open("rb") as stream:
-        assert sha256(stream.read()).hexdigest() == expected_db, "Unexpected valuation snapshot"
+    assert file_sha256(args.valuation_db) == expected_db, "Unexpected valuation snapshot"
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / "screens").mkdir(exist_ok=True)
     print(f"Found {len(FILINGS)} filings and {len(VIEWS)} view paths", flush=True)
@@ -112,6 +126,10 @@ async def main(args):
         assert index.ok
         assert sha256(await index.body()).hexdigest() == expected_index, "Unexpected Pre-IPO entrypoint"
         if release:
+            profsur_index = await context.request.get(BASE + "/")
+            assert profsur_index.ok and sha256(await profsur_index.body()).hexdigest() == (
+                release["frontends"]["profsur"]["index_sha256"]
+            ), "Unexpected ProfSur entrypoint"
             for path, digest in release["frontends"]["preipo"]["entry_assets"].items():
                 served = await context.request.get(BASE + path)
                 assert served.ok and sha256(await served.body()).hexdigest() == digest, f"Wrong asset at {path}"
@@ -146,6 +164,7 @@ async def main(args):
         exports = []
         checkpoint_rows = {}
         lock = asyncio.Semaphore(args.workers)
+
         async def filing_api(issuer, digest):
             for kind in ("bii-scorecard", "filing-workpapers", "peer-comps"):
                 path = f"/api/v1/pre-ipo/{issuer}/{kind}?document_sha256={digest}"
@@ -175,16 +194,28 @@ async def main(args):
                     if response.ok:
                         content = await response.body()
                         try:
-                            result.update(result="verified" if export_identity(kind, content, digest) else "failed")
+                            statutory = kind != "excel" or response.headers.get("x-export-mode") == "STATUTORY"
+                            result.update(result="verified" if statutory and export_identity(kind, content, digest) else "failed")
                         except Exception as error:
                             result.update(result="failed", error_type=type(error).__name__)
                     elif response.status == 422:
-                        payload = (await response.json()).get("detail")
-                        if isinstance(payload, dict) and payload.get("code") == "EXPORT_EVIDENCE_UNAVAILABLE":
-                            reason = payload.get("message") or payload.get("reason")
-                            result.update(result="evidence_refusal" if reason else "failed", reason=reason)
-                        else:
-                            result.update(result="failed", reason="Unexpected export refusal")
+                        reason, diagnostic = export_refusal(kind, await response.json())
+                        result.update(result="evidence_refusal" if reason else "failed", reason=reason)
+                        if diagnostic and reason:
+                            draft = await context.request.get(
+                                BASE + "/api/v1/export/excel",
+                                params={"symbol": issuer, "snapshot_hash": digest, "mode": "diagnostic"},
+                                timeout=30000,
+                            )
+                            try:
+                                valid = (
+                                    draft.ok and draft.headers.get("x-export-mode") == "DIAGNOSTIC_DRAFT"
+                                    and export_identity("excel", await draft.body(), digest, diagnostic=True)
+                                )
+                            except (BadZipFile, ValueError, OSError):
+                                valid = False
+                            exports.append({"issuer": issuer, "hash": digest, "format": "excel-diagnostic",
+                                            "http": draft.status, "result": "verified" if valid else "failed"})
                     else:
                         result.update(result="failed")
                     exports.append(result)
@@ -214,10 +245,10 @@ async def main(args):
                     assert response.ok
                     main = page.locator("main:visible").first
                     await main.wait_for(timeout=8000)
-                    await page.wait_for_timeout(280)
+                    picker = page.locator("#dossier-filing-picker")
+                    await picker.locator(f'option[value="{issuer}:{digest}"]').wait_for(state="attached", timeout=10000)
+                    assert await picker.input_value() == f"{issuer}:{digest}"
                     if view == "executive_summary_verdict":
-                        await page.locator("#analysis-prospectus option[value='" + digest + "']").wait_for(state="attached", timeout=10000)
-                        assert await page.locator("#analysis-prospectus").input_value() == digest
                         await page.get_by_role("button", name="Retail IPO Card", exact=True).click(timeout=7500)
                         table = main.locator("table").filter(has=page.get_by_text("CP01", exact=True))
                         await table.wait_for(timeout=20000)
@@ -299,7 +330,11 @@ async def main(args):
                 if len(checked) % 25 == 0:
                     print(f"{len(checked)} screens checked against the integrated gateway", flush=True)
 
-        await asyncio.gather(*(filing_api(*filing) for filing in FILINGS))
+        async def bounded_filing_api(filing):
+            async with lock:
+                await filing_api(*filing)
+
+        await asyncio.gather(*(bounded_filing_api(filing) for filing in FILINGS))
         print(f"Compared {len(probes)} filing API responses", flush=True)
         await asyncio.gather(*(inspect(issuer, digest, view, tab) for issuer, digest in FILINGS for view, tab in VIEWS))
         initial = checked.copy()

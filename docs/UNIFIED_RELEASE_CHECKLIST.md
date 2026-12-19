@@ -17,6 +17,14 @@ The **Integrated release** workflow pairs the current ProfSur master with an exp
 
 ## Run and retain the checks
 
+### Script-only release
+
+- Start with clean, pinned ProfSur and Yash224 checkouts. Use the Yash224 `deploy_cloud_run.ps1 -Unified -DryRun` wrapper with explicit absolute candidate and stage paths. This builds both frontends and stages the approved snapshots. Run the Pre-IPO publication evidence validator against the pinned commit and valuation database before building a release image.
+- Build the staged Dockerfile once for `linux/amd64`, using an approved base digest and an existing Docker build cache. Push to the approved Artifact Registry target and resolve the runnable Linux amd64 manifest digest. Keep the reviewed stage version receipt with that digest. Record separate stage, build, and push times.
+- Launch the registry digest with `python -m scripts.start_unified_preview`, the matching version, approved database and source, and `--verify-exports`. Use the Cloud Run memory limit. Verify roles separately and do the profile-specific restart or replica check before canary.
+- Run `python -m scripts.rollout_unified_release` with the candidate registry digest, version, receipt, project, region, `--profile prototype` (or the approved shared profile), `--verify-canary`, `--public-yash-source`, and `--public-valuation-db`. Use `--full-cloud-checks` for the first release. The script verifies the candidate with zero serving traffic and creates browser proof after both signed-in checks pass. Rerunning the same revision and digest reuses its tagged canary.
+- After approval, promote via the same rollout script with `--promote`, the signed-in `--canary-receipt`, and the measured stable `--baseline`. Keep the same source, image digest, and version. A traffic update or verification failure uses the recorded prior revision for rollback. If the shell is interrupted, read actual Cloud Run traffic before acting.
+
 1. Pass CI on both masters. Publish and pin the reconciled databases after replaying the migrations and verifying counts, required columns and filing hashes against the reviewed source ledger.
 2. Dispatch **Integrated release** from ProfSur master with the reviewed Yash224 SHA and promotion off for the first rehearsal. Check the version receipt for the paired SHAs, database and schema hashes, base image, shared UI, Nginx and startup script. Check that the production stable revision retains 100% traffic.
 3. Review the signed-in local and tagged canary screenshots, and attach the per-filing accounting and navigation replay before approving production. Verify the workpaper and supported exports against the same filing evidence. The browser pilot by itself does not establish all-filing, all-tab financial parity.

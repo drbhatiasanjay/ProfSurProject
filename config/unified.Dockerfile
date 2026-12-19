@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1
 ARG BASE_IMAGE
 FROM ${BASE_IMAGE}
 
@@ -18,8 +19,16 @@ RUN python -m pip install --no-cache-dir --index-url https://download.pytorch.or
 
 ENV DOCLING_ARTIFACTS_PATH=/opt/docling-models
 
+RUN set -eu; \
+    for app in /app/profsur_app /app/yash224_app; do \
+        if [ -d "$app" ] && [ -n "$(find "$app" -type f \( -name '*.db' -o -name '*.sqlite' -o -name '*.sqlite3' \) -print -quit)" ]; then \
+            echo "Release base already contains an application SQLite database: $app" >&2; exit 1; \
+        fi; \
+    done
 COPY profsur_app /app/profsur_app
 COPY yash224_app /app/yash224_app
+COPY --link databases/capital_structure.db /app/profsur_app/capital_structure.db
+COPY --link databases/valuation.db /app/yash224_app/data/valuation.db
 COPY version.json /app/version.json
 COPY www /var/www
 COPY nginx.conf /etc/nginx/sites-enabled/default

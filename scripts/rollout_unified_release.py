@@ -48,39 +48,43 @@ def main() -> None:
     parser.add_argument("--profile", choices=("prototype", "shared"), default="shared")
     parser.add_argument("--full-cloud-checks", action="store_true")
     parser.add_argument("--canary-receipt", type=Path)
+    parser.add_argument("--verify-canary", action="store_true",
+                        help="Run signed-in checks and record the promotion receipt in this script")
     parser.add_argument("--promote", action="store_true")
     parser.add_argument("--baseline", type=Path)
     parser.add_argument("--public-yash-source", type=Path)
     parser.add_argument("--public-valuation-db", type=Path)
     args = parser.parse_args()
+    if args.promote and args.verify_canary:
+        parser.error("Verify the zero-traffic canary before requesting promotion.")
     if args.promote and args.canary_receipt is None:
         parser.error("Production promotion requires the verified canary receipt.")
-    if args.promote and not (args.public_yash_source and args.public_valuation_db):
-        parser.error("Production promotion requires pinned source and valuation data for public visual verification.")
+    if (args.promote or args.verify_canary) and not (args.public_yash_source and args.public_valuation_db):
+        parser.error("Signed-in verification requires pinned source and valuation data.")
     if not re.fullmatch(r"[^@\s]+@sha256:[0-9a-f]{64}", args.image):
         parser.error("Supply the rehearsed Artifact Registry image digest")
     if args.promote and args.baseline is None:
         parser.error("Promotion requires the independently measured stable performance baseline")
-    if args.promote and not all(os.environ.get(key) for key in (
+    if (args.promote or args.verify_canary) and not all(os.environ.get(key) for key in (
         "PROFSUR_ROLE_TEST_PASSWORDS", "PROFSUR_VERIFY_USERNAME", "PROFSUR_VERIFY_PASSWORD",
     )):
-        parser.error("Production verification requires role and dedicated browser credentials.")
+        parser.error("Signed-in verification requires role and dedicated browser credentials.")
     if not args.promote and args.profile == "shared" and not re.fullmatch(
         r"[A-Za-z0-9_-]+:[1-9][0-9]*", args.auth_dsn_secret or "",
     ):
         parser.error("A pinned --auth-dsn-secret version is required for the canary")
     version = json.loads(args.version.read_text(encoding="utf-8"))
     bundle = version["bundle"]
-    if args.promote:
+    if args.promote or args.verify_canary:
         expected_db = bundle["release_inputs"]["databases"]["valuation"]["sha256"]
         if file_sha256(args.public_valuation_db) != expected_db:
-            parser.error("Public verification requires the rehearsed valuation snapshot.")
+            parser.error("Signed-in verification requires the rehearsed valuation snapshot.")
         public_commit = subprocess.check_output(
             ["git", "-C", str(args.public_yash_source), "rev-parse", "HEAD"],
             text=True, timeout=20,
         ).strip()
         if public_commit != version["modules"]["yash224"]["commit"]:
-            parser.error("Public verification requires the rehearsed Pre-IPO source revision.")
+            parser.error("Signed-in verification requires the rehearsed Pre-IPO source revision.")
     suffix = bundle["revision_suffix"]
     if not re.fullmatch(r"r\d{8}-\d{6}-[0-9a-f]{8}", suffix):
         parser.error("Invalid staged revision suffix")
@@ -142,7 +146,11 @@ def main() -> None:
         receipt["readiness_baseline"] = readiness_baseline
     args.receipt.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
     tag = f"candidate-{suffix}"
-    if not args.promote:
+    canary_exists = any(
+        item.get("revisionName") == revision and item.get("tag") == tag
+        for item in current["status"]["traffic"]
+    )
+    if not args.promote and not canary_exists:
         if args.profile == "prototype":
             auth_flags = [
                 "--update-env-vars", "PROFSUR_REQUIRE_SHARED_AUTH=0",
@@ -215,6 +223,26 @@ def main() -> None:
                 limit = limits[name]
                 if result["p95_ms"] > limit:
                     raise RuntimeError(f"{name} p95 exceeded {limit} ms at {percent}% traffic")
+        if args.verify_canary:
+            role_command = [
+                sys.executable, "-m", "scripts.verify_unified_roles",
+                "--url", canary, "--output", str(args.receipt.parent / "canary-roles"),
+            ]
+            filing_command = [
+                sys.executable, "-m", "scripts.verify_integrated_filings",
+                "--url", canary, "--version", str(args.version),
+                "--yash-source", str(args.public_yash_source),
+                "--valuation-db", str(args.public_valuation_db),
+                "--output", str(args.receipt.parent / "canary-filings"), "--verify-exports",
+            ]
+            if mode == "smoke":
+                role_command.extend(("--account", "skumar"))
+                filing_command.append("--smoke")
+            subprocess.run(role_command, check=True, timeout=420)
+            subprocess.run(filing_command, check=True, timeout=1200)
+            if traffic(describe()) != prior:
+                raise RuntimeError("Serving traffic changed during zero-traffic canary verification")
+            receipt["cloud_browser_verified"] = True
         if args.promote:
             public = describe()["status"]["url"]
             subprocess.run(

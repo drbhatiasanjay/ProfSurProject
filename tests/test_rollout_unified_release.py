@@ -8,7 +8,7 @@ import pytest
 from scripts import rollout_unified_release as rollout
 
 
-@pytest.mark.parametrize("visual_status", ["passed", "failed", "wrong_snapshot", "legacy_readiness", "legacy_readiness_5xx", "legacy_readiness_slow", "wrong_canary", "prototype", "prototype_wrong_cap"])
+@pytest.mark.parametrize("visual_status", ["passed", "failed", "wrong_snapshot", "legacy_readiness", "legacy_readiness_5xx", "legacy_readiness_slow", "wrong_canary", "prototype", "prototype_wrong_cap", "canary_replay", "canary_replay_failure"])
 def test_public_visual_gate_controls_promotion_and_rollback(monkeypatch, tmp_path, visual_status):
     source = tmp_path / "yash"
     source.mkdir()
@@ -33,7 +33,8 @@ def test_public_visual_gate_controls_promotion_and_rollback(monkeypatch, tmp_pat
                                "samples": 40, "http_status": 503 if visual_status == "legacy_readiness_5xx" else 404}
     baseline.write_text(json.dumps({"revision": stable, "routes": routes}), encoding="utf-8")
     receipt = tmp_path / "receipt.json"
-    prototype = visual_status.startswith("prototype")
+    canary_replay = visual_status.startswith("canary_replay")
+    prototype = visual_status.startswith("prototype") or canary_replay
     profile = "prototype" if prototype else "shared"
     proof = tmp_path / "canary.json"
     proof.write_text(json.dumps({
@@ -42,7 +43,8 @@ def test_public_visual_gate_controls_promotion_and_rollback(monkeypatch, tmp_pat
         "cloud_replay": "full",
     }), encoding="utf-8")
     monkeypatch.setattr(sys, "argv", [
-        "rollout", "--promote", "--project", "test-project", "--region", "test-region",
+        "rollout", "--verify-canary" if canary_replay else "--promote",
+        "--project", "test-project", "--region", "test-region",
         "--image", digest, "--version", str(version), "--baseline", str(baseline),
         "--receipt", str(receipt), "--public-yash-source", str(source),
         "--public-valuation-db", str(database), "--profile", profile, "--canary-receipt", str(proof),
@@ -77,6 +79,12 @@ def test_public_visual_gate_controls_promotion_and_rollback(monkeypatch, tmp_pat
         raise AssertionError(f"Unexpected cloud call {args}")
 
     def browser(command, **kwargs):
+        if canary_replay:
+            assert "--smoke" not in command
+            events.append(("canary", command[2]))
+            if visual_status == "canary_replay_failure" and command[2].endswith("verify_integrated_filings"):
+                raise subprocess.CalledProcessError(1, command)
+            return
         events.append(("browser", command[1]))
         if command[1].endswith("verify_integrated_filings.py"):
             assert "--smoke" in command
@@ -91,7 +99,18 @@ def test_public_visual_gate_controls_promotion_and_rollback(monkeypatch, tmp_pat
         for key in rollout.ROUTES})
     monkeypatch.setattr(rollout.subprocess, "check_output", lambda *args, **kwargs: commit + "\n")
     monkeypatch.setattr(rollout.subprocess, "run", browser)
-    if visual_status == "wrong_snapshot":
+    if canary_replay:
+        if visual_status == "canary_replay_failure":
+            with pytest.raises(subprocess.CalledProcessError):
+                rollout.main()
+        else:
+            rollout.main()
+        assert serving == {stable: 100}
+        assert events == [("canary", "scripts.verify_unified_roles"),
+                          ("canary", "scripts.verify_integrated_filings")]
+        recorded = json.loads(receipt.read_text(encoding="utf-8"))
+        assert recorded.get("cloud_browser_verified", False) == (visual_status == "canary_replay")
+    elif visual_status == "wrong_snapshot":
         with pytest.raises(SystemExit) as error:
             rollout.main()
         assert error.value.code == 2 and events == [] and not receipt.exists()
