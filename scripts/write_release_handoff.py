@@ -44,6 +44,7 @@ def handoff(root: Path) -> dict:
             and browser.get("api_failures") == []
             and browser.get("screen_http_findings") == []
             and not browser.get("exports", {}).get("failed")
+            and (browser.get("product_smoke") or {}).get("status") != "failed"
         )
         early_failure = f"{destination}-filings/gate-failure.json"
         failed_before_replay = read_artifact(root, early_failure)
@@ -53,9 +54,9 @@ def handoff(root: Path) -> dict:
             "artifact": early_failure if failed_before_replay else relative,
         }
     for phase in ("local", "local-cross-instance", "restart", "canary", "public"):
-        expected_count = 1 if phase in ("public", "restart") or (
+        expected_count = 1 if phase == "restart" or (
             phase == "canary" and canary.get("cloud_replay") == "smoke"
-        ) else 4
+        ) else promotion.get("public_roles_expected", 1) if phase == "public" else 5
         relative = f"{phase}-roles/role-access.json"
         roles = read_artifact(root, relative)
         passed = (
@@ -70,6 +71,7 @@ def handoff(root: Path) -> dict:
         else promotion.get("status", "unverified")
     )
     result["serving_revision"] = promotion.get("revision") if result["live_status"] == "live_verified" else None
+    result["rollback"] = promotion.get("rollback")
     return result
 
 

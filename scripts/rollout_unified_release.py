@@ -9,12 +9,15 @@ import shutil
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
+from urllib.request import urlopen
 from hashlib import sha256
 from pathlib import Path
 
 from scripts.unified_release_checks import (
     CLOUD_ROUTES,
     ROUTES,
+    RouteProbeError,
     file_sha256,
     measure_paired_baseline,
     observe,
@@ -44,6 +47,52 @@ def cloud_startup_health(revision: dict):
 
 def traffic(service: dict) -> dict[str, int]:
     return {x["revisionName"]: x["percent"] for x in service["status"]["traffic"] if x.get("percent", 0)}
+
+
+def restored_version(url, revision):
+    observed = None
+    for attempt in range(3):
+        try:
+            with urlopen(url.rstrip("/") + "/api/version", timeout=5) as response:
+                observed = json.load(response)["bundle"]["revision_suffix"]
+            if revision == f"profsur-yash224-unified-{observed}":
+                return {"status": "verified", "observed_suffix": observed}
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        if attempt < 2:
+            time.sleep(2)
+    return {"status": "unverified", "observed_suffix": observed}
+
+
+def cloud_request_latency(project, revision, url, route, window):
+    executable = shutil.which("gcloud.cmd" if os.name == "nt" else "gcloud")
+    query = (
+        f'resource.type="cloud_run_revision" AND resource.labels.revision_name="{revision}" AND '
+        f'logName="projects/{project}/logs/run.googleapis.com%2Frequests" AND '
+        f'httpRequest.requestUrl={json.dumps(url.rstrip("/") + route)} AND httpRequest.requestMethod="GET" AND '
+        f'timestamp >= "{window["started_at"]}" AND timestamp <= "{window["ended_at"]}"'
+    )
+    try:
+        if not executable:
+            raise FileNotFoundError("gcloud")
+        response = subprocess.run(
+            [executable, "logging", "read", query, "--project", project, "--limit=1000", "--format=json"],
+            check=True, capture_output=True, text=True, timeout=20,
+        )
+        latencies, statuses = [], {}
+        for row in json.loads(response.stdout):
+            request = row["httpRequest"]
+            status = str(request["status"])
+            statuses[status] = statuses.get(status, 0) + 1
+            if "latency" in request:
+                latencies.append(float(request["latency"].removesuffix("s")) * 1000)
+        latencies.sort()
+        count = len(latencies)
+        return {"samples": count, "http_status_counts": statuses,
+                "status": "measured" if count >= 40 else "insufficient_or_delayed",
+                "p95_ms": round(latencies[math.ceil(.95 * count) - 1], 2) if count >= 40 else None}
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError) as error:
+        return {"status": "unavailable", "error_type": type(error).__name__}
 
 
 def cloud_replay_mode(stable_policy: str | None, policy: str, requested: bool) -> str:
@@ -244,6 +293,8 @@ def main() -> None:
     canary = next(item["url"] for item in state["status"]["traffic"]
                   if item.get("tag") == tag and item.get("revisionName") == revision)
     receipt["canary_url"] = canary
+    receipt["public_url"] = state["status"]["url"]
+    receipt["traffic_before"] = prior
     traffic_changed = False
     expected = prior
     try:
@@ -282,11 +333,22 @@ def main() -> None:
             receipt["cloud_startup_health"] = cloud_startup_health(
                 cloud("revisions", "describe", revision, **target)
             )
-            metrics = observe(probe_url, version, samples=40, concurrency=7, duration=seconds, cloud_run=True)
-            receipt["observations"].append({"traffic_percent": percent, "metrics": metrics})
+            window = {"started_at": datetime.now(timezone.utc).isoformat()}
+            try:
+                metrics = observe(probe_url, version, samples=40, concurrency=7, duration=seconds, cloud_run=True)
+            except RouteProbeError as error:
+                receipt["failed_route"] = error.details
+                raise
+            finally:
+                window["ended_at"] = datetime.now(timezone.utc).isoformat()
+                receipt["last_probe"] = {**window, "url": probe_url, "traffic_percent": percent}
+            receipt["observations"].append({"traffic_percent": percent, "metrics": metrics, **window})
             for name, result in metrics.items():
                 limit = limits[name]
                 if result["p95_ms"] > limit:
+                    receipt["failed_route"] = {"name": name, "path": ROUTES[name][0],
+                        **result, "limit_ms": limit,
+                        "stable_p95_ms": (baseline or {}).get("routes", {}).get(name, {}).get("p95_ms")}
                     raise RuntimeError(
                         f"{name} p95 exceeded {limit} ms at {percent}% traffic (measured {result['p95_ms']} ms)"
                     )
@@ -312,6 +374,7 @@ def main() -> None:
             receipt["cloud_browser_verified"] = True
         if args.promote:
             public = describe()["status"]["url"]
+            receipt["public_roles_expected"] = 5 if args.all_public_roles else 1
             role_scope = () if args.all_public_roles else ("--account", "skumar")
             subprocess.run(
                 [sys.executable, str(Path(__file__).with_name("verify_unified_roles.py")),
@@ -332,18 +395,38 @@ def main() -> None:
         receipt["status"] = "failed"
         receipt["failure"] = {"type": type(error).__name__, "reason": str(error)}
         if traffic_changed:
-            serving = traffic(describe())
-            if serving != prior:
-                if serving != expected:
-                    raise RuntimeError("Rollback requires operator reconciliation of unexpected traffic")
-                cloud("services", "update-traffic", service, "--to-revisions", f"{stable}=100", **target)
-                for _ in range(30):
-                    if traffic(describe()) == prior:
-                        receipt["status"] = "traffic_rolled_back"
-                        break
-                    time.sleep(2)
-                else:
-                    raise RuntimeError("Rollback traffic did not converge")
+            recovery = {"requested_revision": stable, "attempted_traffic": expected}
+            receipt["rollback"] = recovery
+            try:
+                serving = traffic(describe())
+                recovery["traffic_at_failure"] = serving
+                if serving != prior:
+                    if serving != expected:
+                        raise RuntimeError("Rollback requires operator reconciliation of unexpected traffic")
+                    cloud("services", "update-traffic", service, "--to-revisions", f"{stable}=100", **target)
+                    for _ in range(30):
+                        serving = traffic(describe())
+                        recovery["observed_traffic"] = serving
+                        if serving == prior:
+                            break
+                        time.sleep(2)
+                    else:
+                        raise RuntimeError("Rollback traffic did not converge")
+                recovery["observed_traffic"] = serving
+                receipt["status"] = "traffic_rolled_back"
+                recovery["public_version"] = restored_version(receipt["public_url"], stable)
+            except Exception as recovery_error:
+                recovery["error"] = {"type": type(recovery_error).__name__, "reason": str(recovery_error)}
+            recovery["verified"] = (
+                recovery.get("observed_traffic") == prior
+                and recovery.get("public_version", {}).get("status") == "verified"
+            )
+            args.receipt.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+            if "failed_route" in receipt:
+                probe = receipt["last_probe"]
+                receipt["cloud_run_request_latency"] = cloud_request_latency(
+                    args.project, revision, probe["url"], receipt["failed_route"]["path"], probe
+                )
         raise
     finally:
         args.receipt.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")

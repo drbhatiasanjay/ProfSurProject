@@ -8,6 +8,7 @@ import re
 import sqlite3
 import time
 from collections import Counter
+from decimal import Decimal, ROUND_HALF_UP
 from itertools import islice
 from hashlib import sha256
 from io import BytesIO
@@ -92,6 +93,109 @@ def export_refusal(kind, payload):
     reason = detail.get("message") or detail.get("reason")
     diagnostic = kind == "excel" and detail.get("evidence_status") in DIAGNOSTIC_EVIDENCE_GAPS
     return reason if isinstance(reason, str) and reason.strip() else None, diagnostic
+
+
+async def product_smoke(context, base, registry, output):
+    from playwright.async_api import expect
+
+    async def payload(path, **params):
+        response = await context.request.get(base + path, params=params, timeout=15000)
+        assert response.ok, (path, response.status)
+        return await response.json()
+
+    async def visit(issuer, digest, view):
+        query = urlencode({"issuer": issuer, "filing": digest, "view": view})
+        await page.goto(f"{base}/pre-ipo/?{query}", wait_until="domcontentloaded")
+        await expect(picker).to_have_value(f"{issuer}:{digest}")
+
+    foodlink = [digest for issuer, digest in registry if issuer == "FOODLINK"]
+    waaree = [digest for issuer, digest in registry if issuer == "WAAREE"]
+    assert len(foodlink) >= 3 and waaree, "The reviewed smoke filings are incomplete"
+    page = await context.new_page()
+    picker = page.locator("#dossier-filing-picker")
+    try:
+        await visit("FOODLINK", foodlink[0], "executive_summary_verdict")
+        options = await picker.locator('option[value^="FOODLINK:"]').evaluate_all(
+            "(options) => options.map(option => option.value)"
+        )
+        assert set(options) == {f"FOODLINK:{digest}" for digest in foodlink}, "Foodlink filings are missing"
+        await picker.select_option(f"FOODLINK:{foodlink[1]}")
+        await page.wait_for_url(lambda url: foodlink[1] in url)
+        wp = await payload("/api/v1/pre-ipo/FOODLINK/filing-workpapers", document_sha256=foodlink[1])
+        assert wp["document_sha256"] == foodlink[1]
+        history = await payload("/api/v1/pre-ipo/FOODLINK/filing-history")
+        transition = next(item for item in history["transitions"] if
+                          item["after"]["document_sha256"] == foodlink[0] and
+                          item["before"]["document_sha256"] == foodlink[1])
+        await page.get_by_role("button", name="Change History", exact=True).click()
+        dialog = page.get_by_role("dialog", name="Change History")
+        history_picker = dialog.get_by_label("History view")
+        await expect(history_picker).to_be_visible()
+        await history_picker.select_option(foodlink[0])
+        rows = [row for row in transition["rows"] if row["status"] not in ("UNCHANGED", "SAME_VALUE_IN_FINAL")]
+        expected = transition.get("reason") or (rows[0]["label"] if rows else "No changes in the compared reviewed fields.")
+        if rows and not transition.get("reason"):
+            await expect(dialog.get_by_role("rowheader", name=re.compile(f"^{re.escape(expected)}")).first).to_be_visible()
+        else:
+            await expect(dialog.get_by_text(expected, exact=True).first).to_be_visible()
+        await page.screenshot(path=output / "foodlink-change-history.png")
+        await dialog.get_by_role("button", name="Close", exact=True).click()
+
+        digest = waaree[0]
+        peers = await payload("/api/v1/pre-ipo/WAAREE/peer-comps", document_sha256=digest)
+        assert peers["filing_sha256"] == digest
+        metrics = ("ev_ebitda", "pe_ratio", "ebitda_margin_pct")
+        available = [(key, peers["medians"][key]["value"]) for key in metrics
+                     if peers["medians"][key]["status"] == "CALCULATED"]
+        assert available, "Waaree has no eligible benchmark for the smoke check"
+        key, median = available[0]
+        value = Decimal(median).quantize(Decimal(".01"), rounding=ROUND_HALF_UP)
+        await visit("WAAREE", digest, "peer_comps")
+        for tab in ("Peer Compare", "Sector Comparison", "Head-to-Head"):
+            button = page.get_by_role("button", name=tab, exact=True)
+            await button.click()
+            await expect(button).to_have_attribute("aria-pressed", "true")
+            await expect(page.locator(f'[data-peer-benchmark="{key}"]')).to_have_text(
+                f"{value}{'%' if key.endswith('_pct') else 'x'}"
+            )
+        await page.screenshot(path=output / "waaree-peer-benchmark.png")
+
+        async def check_draft(button):
+            def export_response(reply):
+                return urlsplit(reply.url).path == "/api/v1/export/excel" and reply.request.method == "POST"
+
+            async with page.expect_response(export_response) as statutory:
+                await button.click()
+            response = await statutory.value
+            assert response.request.post_data_json == {
+                "symbol": "FOODLINK", "snapshot_hash": foodlink[0], "mode": "statutory",
+            }, "Statutory export was sent for a different or unverified filing"
+            assert response.status == 422, f"Expected statutory refusal, got HTTP {response.status}"
+            assert export_refusal("excel", await response.json())[1], "Statutory refusal offers no Diagnostic Draft"
+            draft = page.get_by_role("button", name="Download Diagnostic Draft (.xlsx)")
+            async with page.expect_download() as downloaded:
+                async with page.expect_response(export_response) as delivered:
+                    await draft.click()
+            response = await delivered.value
+            assert response.ok and response.headers.get("x-export-mode") == "DIAGNOSTIC_DRAFT", (
+                f"Invalid Diagnostic Draft response HTTP {response.status}"
+            )
+            download = await downloaded.value
+            assert download.suggested_filename.endswith(".xlsx"), "Incorrect workbook filename"
+            assert export_identity("excel", (await download.path()).read_bytes(), foodlink[0], diagnostic=True), (
+                "Diagnostic Draft workbook has the wrong filing identity, formulas, or watermark"
+            )
+
+        await visit("FOODLINK", foodlink[0], "corporate_foundations")
+        await expect(page.get_by_text(
+            "Final prospectus. Research uses the disclosures for this filing.", exact=True
+        )).to_be_visible()
+        await check_draft(page.get_by_role("button", name="EXPORT .XLSX", exact=True))
+        await visit("FOODLINK", foodlink[0], "excel_model_studio")
+        await check_draft(page.get_by_role("button", name="Export .xlsx Workbook", exact=True))
+        return {"foodlink_versions": len(foodlink), "waaree_benchmark": key, "diagnostic_downloads": 2}
+    finally:
+        await page.close()
 
 
 async def main(args):
@@ -342,6 +446,18 @@ async def main(args):
         for run in initial:
             if run.get("failure", "").startswith("TimeoutError:") and not run["errors"] and not run["unexpected_http"]:
                 await inspect(run["issuer"], run["filing_sha256"], run["screen"], run["tab"], attempt=2)
+        product = None
+        if args.smoke and not args.issuer:
+            try:
+                with sqlite3.connect(args.valuation_db.resolve().as_uri() + "?mode=ro&immutable=1", uri=True) as db:
+                    registry = db.execute(
+                        "SELECT i.symbol, f.document_sha256 FROM registered_prospectus_filings f "
+                        "JOIN issuers i ON i.issuer_id=f.issuer_id WHERE f.review_status='VERIFIED' "
+                        "ORDER BY f.publication_date DESC, f.document_sha256"
+                    ).fetchall()
+                product = {"status": "passed", **await product_smoke(context, BASE, registry, OUT)}
+            except Exception as error:
+                product = {"status": "failed", "reason": str(error), "error_type": type(error).__name__}
         await context.request.post(BASE + "/api/auth/logout", data={"token": session})
         await browser.close()
     (OUT / "screen-review.json").write_text(json.dumps(checked, indent=2), encoding="utf-8")
@@ -366,10 +482,11 @@ async def main(args):
         "scored": sum(x["calculated_count"] for x in scorecards), "pending":sum(x["pending_count"] for x in scorecards),
         "not_applicable":sum(x["not_applicable_count"] for x in scorecards),
         "api_failures": api_failures, "api_parity":sum(x["equal"] for x in comparisons), "api_comparisons":len(comparisons),
-        "exports": dict(Counter(item["result"] for item in exports))}
+        "exports": dict(Counter(item["result"] for item in exports)), "product_smoke": product}
     print(json.dumps(summary, indent=2))
     (OUT / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
-    return not (summary["screens_with_failures"] or summary["screen_http_findings"] or api_failures or summary["exports"].get("failed"))
+    return not (summary["screens_with_failures"] or summary["screen_http_findings"] or api_failures
+                or summary["exports"].get("failed") or (product and product["status"] == "failed"))
 
 def cli():
     parser = argparse.ArgumentParser(description=__doc__)
