@@ -8,7 +8,11 @@ import pytest
 from scripts import rollout_unified_release as rollout
 
 
-@pytest.mark.parametrize("visual_status", ["passed", "failed", "wrong_snapshot", "legacy_readiness", "legacy_readiness_5xx", "legacy_readiness_slow", "wrong_canary", "prototype", "prototype_wrong_cap", "canary_replay", "canary_replay_failure"])
+@pytest.mark.parametrize("visual_status", [
+    "passed", "all_roles", "failed", "wrong_snapshot", "legacy_readiness", "legacy_readiness_5xx",
+    "legacy_readiness_slow", "wrong_canary", "prototype", "prototype_wrong_cap",
+    "canary_replay", "canary_replay_failure", "paired", "paired_slow", "paired_stale",
+])
 def test_public_visual_gate_controls_promotion_and_rollback(monkeypatch, tmp_path, visual_status):
     source = tmp_path / "yash"
     source.mkdir()
@@ -47,10 +51,12 @@ def test_public_visual_gate_controls_promotion_and_rollback(monkeypatch, tmp_pat
     monkeypatch.setattr(sys, "argv", [
         "rollout", "--verify-canary" if canary_replay else "--promote",
         "--project", "test-project", "--region", "test-region",
-        "--image", digest, "--version", str(version), "--baseline", str(baseline),
+        "--image", digest, "--version", str(version),
+        *(("--baseline", str(baseline)) if not visual_status.startswith("paired") else ()),
         "--receipt", str(receipt), "--public-yash-source", str(source),
         "--public-valuation-db", str(database), "--profile", profile, "--canary-receipt", str(proof),
         "--publication-evidence", str(publication),
+        *(("--all-public-roles",) if visual_status == "all_roles" else ()),
     ])
     for name in ("PROFSUR_ROLE_TEST_PASSWORDS", "PROFSUR_VERIFY_USERNAME", "PROFSUR_VERIFY_PASSWORD"):
         monkeypatch.setenv(name, "test-only")
@@ -61,17 +67,22 @@ def test_public_visual_gate_controls_promotion_and_rollback(monkeypatch, tmp_pat
         if args[:2] == ("services", "describe"):
             return {"status": {"url": "https://public.example", "traffic": [
                 *[{"revisionName": key, "percent": value} for key, value in serving.items()],
-                {"revisionName": revision, "tag": f"candidate-{suffix}", "url": "https://canary.example"},
+                {"revisionName": revision, "tag": "candidate-" + hashlib.sha256(suffix.encode("ascii")).hexdigest()[:12], "url": "https://canary.example"},
             ]}}
         if args[:2] == ("revisions", "describe"):
             return {
-                "status": {"imageDigest": digest},
+                "status": {"imageDigest": digest, "conditions": [
+                    {"type": "ContainerHealthy", "status": "True"}, {"type": "Ready", "status": "True"}
+                ]},
                 "metadata": {
                     "labels": {"integrated-release-policy": f"{profile}-v1"} if args[-1] == revision else {},
                     "annotations": {"autoscaling.knative.dev/maxScale":
                                     "2" if visual_status == "prototype_wrong_cap" else "1"},
                 },
-                "spec": {"containers": [{"env": [{"name": "PROFSUR_REQUIRE_SHARED_AUTH", "value": "0"}]}]},
+                "spec": {"containers": [{
+                    "env": [{"name": "PROFSUR_REQUIRE_SHARED_AUTH", "value": "0"}],
+                    "startupProbe": {"httpGet": {"path": "/healthz", "port": 8080}},
+                }]},
             }
         if args[:2] == ("services", "update-traffic"):
             serving.clear()
@@ -92,10 +103,28 @@ def test_public_visual_gate_controls_promotion_and_rollback(monkeypatch, tmp_pat
         if command[1].endswith("verify_integrated_filings.py"):
             assert "--smoke" in command
         if command[1].endswith("verify_unified_roles.py"):
-            assert command[command.index("--account") + 1] == "skumar"
+            if visual_status == "all_roles":
+                assert "--account" not in command
+            else:
+                assert command[command.index("--account") + 1] == "skumar"
         if visual_status == "failed" and command[1].endswith("verify_integrated_filings.py"):
             raise subprocess.CalledProcessError(1, command)
 
+    def paired(public_url, canary_url, measured_stable, candidate, image, _version):
+        assert serving == {stable: 100}
+        assert (public_url, canary_url) == ("https://public.example", "https://canary.example")
+        assert (measured_stable, candidate, image) == (stable, revision, digest)
+        medians = {name: {"samples": 96, "p95_ms": 100} for name in rollout.CLOUD_ROUTES}
+        candidate_routes = dict(medians)
+        if visual_status == "paired_slow":
+            candidate_routes["profsur"] = {"samples": 96, "p95_ms": 126}
+        return {
+            "revision": stable, "candidate_revision": revision,
+            "candidate_image": "other" if visual_status == "paired_stale" else digest,
+            "measurement": "interleaved_http", "routes": medians, "candidate_routes": candidate_routes,
+        }
+
+    monkeypatch.setattr(rollout, "measure_paired_baseline", paired)
     monkeypatch.setattr(rollout, "cloud", cloud)
     monkeypatch.setattr(rollout, "observe", lambda *args, **kwargs: {
         key: {"p95_ms": 1001 if visual_status == "legacy_readiness_slow" and key == "readiness" else 100}
@@ -134,6 +163,12 @@ def test_public_visual_gate_controls_promotion_and_rollback(monkeypatch, tmp_pat
         with pytest.raises(RuntimeError, match="readiness p95 exceeded 1000 ms"):
             rollout.main()
         assert events == [] and serving == {stable: 100}
+    elif visual_status in ("paired_slow", "paired_stale"):
+        with pytest.raises((RuntimeError, ValueError), match="before traffic changes|does not match"):
+            rollout.main()
+        assert serving == {stable: 100} and events == []
+        recorded = json.loads(receipt.read_text(encoding="utf-8"))
+        assert recorded["status"] == "failed" and recorded["failure"]["reason"]
     elif visual_status == "failed":
         with pytest.raises(subprocess.CalledProcessError):
             rollout.main()
@@ -147,9 +182,12 @@ def test_public_visual_gate_controls_promotion_and_rollback(monkeypatch, tmp_pat
         assert events[-1][0] == "browser" and events[-1][1].endswith("verify_integrated_filings.py")
         recorded = json.loads(receipt.read_text(encoding="utf-8"))
         assert recorded["public_verification"] == "passed"
+        if visual_status == "paired":
+            assert recorded["performance_baseline"]["measurement"] == "interleaved_http"
+            assert receipt.with_suffix(".baseline.json").is_file()
         assert recorded["readiness_baseline"] == (
             "absolute_only_legacy_route_unavailable" if visual_status == "legacy_readiness"
-            else "relative_and_absolute"
+            else "cloud_run_startup_probe"
         )
 
 
@@ -168,3 +206,20 @@ def test_prototype_only_cuts_over_once():
     assert rollout.rollout_stages(promote=True, profile="shared") == [
         (0, 0), (5, 600), (25, 600), (100, 900),
     ]
+
+
+def test_cloud_startup_health_requires_the_configured_probe_and_healthy_container():
+    revision = {
+        "spec": {"containers": [{"startupProbe": {"httpGet": {"path": "/healthz", "port": 8080}}}]},
+        "status": {"conditions": [
+            {"type": "Ready", "status": "True"},
+            {"type": "ContainerHealthy", "status": "False"},
+        ]},
+    }
+    with pytest.raises(RuntimeError, match="has not passed"):
+        rollout.cloud_startup_health(revision)
+    revision["status"]["conditions"][1]["status"] = "True"
+    assert rollout.cloud_startup_health(revision) == {"path": "/healthz", "port": 8080, "status": "passed"}
+    revision["spec"]["containers"][0]["startupProbe"]["httpGet"]["path"] = "/api/version"
+    with pytest.raises(RuntimeError, match="missing the expected"):
+        rollout.cloud_startup_health(revision)

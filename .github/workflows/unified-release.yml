@@ -206,7 +206,6 @@ jobs:
       IMAGE: ${{ needs.canary.outputs.image }}
       PROFILE: ${{ inputs.profile }}
       FULL_CLOUD_CHECKS: ${{ inputs.full_cloud_checks }}
-      BASELINE: ${{ vars.UNIFIED_STABLE_BASELINE }}
       PROFSUR_ROLE_TEST_PASSWORDS: ${{ secrets.PROFSUR_ROLE_TEST_PASSWORDS }}
       PROFSUR_VERIFY_USERNAME: ${{ secrets.PROFSUR_VERIFY_USERNAME }}
       PROFSUR_VERIFY_PASSWORD: ${{ secrets.PROFSUR_VERIFY_PASSWORD }}
@@ -246,7 +245,7 @@ jobs:
           if [[ "$FULL_CLOUD_CHECKS" == true ]]; then promotion_options+=(--full-cloud-checks); fi
           python -m scripts.rollout_unified_release --promote --project "$PROJECT_ID" --region "$REGION" "${promotion_options[@]}" \
             --public-yash-source "$work/yash" --public-valuation-db "$work/valuation.db" \
-            --image "$IMAGE" --version "$PROMOTION_PROOF/version.json" --baseline "$BASELINE" \
+            --image "$IMAGE" --version "$PROMOTION_PROOF/version.json" \
             --receipt "$PROMOTION_PROOF/promotion.json"
       - name: Write the promotion handoff
         if: always()
@@ -257,6 +256,7 @@ jobs:
           name: unified-promotion-proof
           path: |
             ${{ env.PROMOTION_PROOF }}/promotion.json
+            ${{ env.PROMOTION_PROOF }}/promotion.baseline.json
             ${{ env.PROMOTION_PROOF }}/handoff.json
             ${{ env.PROMOTION_PROOF }}/public-roles
             ${{ env.PROMOTION_PROOF }}/public-filings

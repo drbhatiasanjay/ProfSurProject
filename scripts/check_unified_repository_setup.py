@@ -45,7 +45,7 @@ def readiness(repository, profile="prototype"):
     checks = {}
     for name, required in (
         ("unified-canary", CANARY_VARIABLES | ({"UNIFIED_AUTH_DSN_SECRET"} if profile == "shared" else set())),
-        ("unified-production", COMMON_VARIABLES | {"UNIFIED_STABLE_BASELINE"}),
+        ("unified-production", COMMON_VARIABLES),
     ):
         if name not in environments:
             checks[name] = {"exists": False}

@@ -8,6 +8,7 @@ import math
 import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from hashlib import sha256
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -64,6 +65,9 @@ ROUTES = {
 }
 
 
+CLOUD_ROUTES = tuple(name for name in ROUTES if name != "readiness")
+PAIRED_SAMPLES = 96
+
 def verify_version(actual: dict, expected: dict) -> None:
     for module in ("profsur", "yash224", "kg"):
         if actual["modules"][module]["commit"] != expected["modules"][module]["commit"]:
@@ -73,41 +77,79 @@ def verify_version(actual: dict, expected: dict) -> None:
             raise ValueError(f"Unexpected running release identity for {key}")
 
 
-def observe(url: str, expected: dict, samples: int, concurrency: int, duration: int) -> dict:
-    def request(name: str) -> float:
-        path, expected_status, _ = ROUTES[name]
-        started = time.monotonic()
-        try:
-            with urlopen(Request(url.rstrip("/") + path, headers={"Cache-Control": "no-cache"}), timeout=10) as response:
-                status = response.status
-                if name == "version":
-                    verify_version(json.load(response), expected)
-                else:
-                    response.read()
-        except HTTPError as error:
-            status = error.code
-            error.close()
-        if status != expected_status:
-            raise ValueError(f"{name} returned HTTP {status}, expected {expected_status}")
-        return (time.monotonic() - started) * 1000
+def probe_route(url, name, verify):
+    path, expected_status, _ = ROUTES[name]
+    started = time.monotonic()
+    try:
+        with urlopen(Request(url.rstrip("/") + path, headers={"Cache-Control": "no-cache"}), timeout=10) as response:
+            status = response.status
+            if name == "version":
+                verify(json.load(response))
+            else:
+                response.read()
+    except HTTPError as error:
+        status = error.code
+        error.close()
+    if status != expected_status:
+        raise ValueError(f"{url}: {name} returned HTTP {status}, expected {expected_status}")
+    return (time.monotonic() - started) * 1000
 
-    start = time.monotonic()
-    latency = {name: [] for name in ROUTES}
-    with ThreadPoolExecutor(max_workers=concurrency) as executor:
-        while True:
-            names = list(ROUTES)
-            for name, elapsed in zip(names, executor.map(request, names), strict=True):
-                latency[name].append(elapsed)
-            if len(latency["version"]) >= samples and time.monotonic() >= start + duration:
-                break
-            if duration:
-                time.sleep(5)
 
+def route_summary(latency):
     result = {}
     for name, values in latency.items():
         p95 = sorted(values)[math.ceil(0.95 * len(values)) - 1]
         result[name] = {"samples": len(values), "p95_ms": round(p95, 2), "limit_ms": ROUTES[name][2]}
     return result
+
+
+def observe(url, expected, samples, concurrency, duration, *, cloud_run=False):
+    start = time.monotonic()
+    names = list(CLOUD_ROUTES if cloud_run else ROUTES)
+    latency = {name: [] for name in names}
+
+    def request(name):
+        return probe_route(url, name, lambda actual: verify_version(actual, expected))
+
+    with ThreadPoolExecutor(max_workers=concurrency) as executor:
+        while True:
+            for name, elapsed in zip(names, executor.map(request, names), strict=True):
+                latency[name].append(elapsed)
+            if samples <= len(latency["version"]) and duration <= time.monotonic() - start:
+                break
+            if duration:
+                time.sleep(5)
+    return route_summary(latency)
+
+
+def measure_paired_baseline(public_url, canary_url, stable, revision, image, version):
+    """Verify both release identities and measure equivalent public requests before changing traffic."""
+    def verify_stable(actual):
+        suffix = actual["bundle"]["revision_suffix"]
+        if "profsur-yash224-unified-" + suffix != stable:
+            raise ValueError("Public gateway is not serving the pinned baseline revision.")
+
+    endpoints = [
+        (public_url, verify_stable, {name: [] for name in CLOUD_ROUTES}),
+        (canary_url, lambda actual: verify_version(actual, version), {name: [] for name in CLOUD_ROUTES}),
+    ]
+    with ThreadPoolExecutor(max_workers=7) as executor:
+        for index in range(PAIRED_SAMPLES):
+            # Alternate the first hostname so latency changes do not favor one revision.
+            for url, verify, latency in endpoints if index % 2 == 0 else reversed(endpoints):
+                for name, elapsed in zip(
+                    CLOUD_ROUTES,
+                    executor.map(partial(probe_route, url, verify=verify), CLOUD_ROUTES),
+                    strict=True,
+                ):
+                    latency[name].append(elapsed)
+            if index + 1 < PAIRED_SAMPLES:
+                time.sleep(2.5)
+    return {
+        "revision": stable, "candidate_revision": revision, "candidate_image": image,
+        "measurement": "interleaved_http", "errors": [],
+        "routes": route_summary(endpoints[0][2]), "candidate_routes": route_summary(endpoints[1][2]),
+    }
 
 
 def main() -> None:

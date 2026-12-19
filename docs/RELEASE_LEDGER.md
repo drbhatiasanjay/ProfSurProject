@@ -1,5 +1,17 @@
 # Unified Platform Release Ledger & Compilation Telemetry
 
+## 19 December 2026 integrated GCP production release
+
+Cloud Run `profsur-yash224-unified` in `us-east1` serves 100% of production traffic on `profsur-yash224-unified-r20261219-091350-2dc76031`. The previous revision `profsur-yash224-unified-r20261209-033600-dab00020` is the rollback reference. [Live integrated gateway](https://profsur-yash224-unified-qhzom2yadq-ue.a.run.app)
+
+ProfSurProject commit `2dc7603180344345ff86bde84e3f15dab75682dd` and Yash224 commit `e789a5dc60618f488c087a8636c002b4e2e6c845` are packaged in `us-east1-docker.pkg.dev/tempproject-462219/cloud-run-source-deploy/profsur-yash224-unified@sha256:9fcd068f873cbc40c9f952c50e631095b6afff107d0ad9e1c45c071add77d7c1`. The valuation snapshot digest is `9e04ac0d5c59fb5951300aec211afdc7ce856c639d4fd4559bb9395e043f649c` and the CMIE snapshot digest is `36403ead20f5ba0e57a9878c49a76e995f2c7943ed10ac8eb3a663a88ac10f91`. The live version manifest and 8 served frontend file hashes matched the tested release.
+
+The zero-traffic canary checked 11 filings and 297 screens with no screen failures. The audit reconciled 1,097 accepted source amounts, verified 132 checkpoint outcomes, and recalculated 326 formulas across 11 Excel workbooks with zero formula errors. Eight source records remained explicitly withheld with reasons.
+
+The first promotion rolled back on the ProfSur latency comparison. The retry used 96 paired measurements per route with the same absolute and relative limits. The production monitoring and live browser verification passed after the retry. All five active profiles signed in, opened ProfSur and Pre-IPO, and signed out. The production content smoke check covered 6 screens.
+
+The receipt directory contains the immutable canary and production traffic receipts, the measured baseline, and the live role screenshots.
+
 ## 1 December 2026 right-panel and econometric verification
 
 Yash224 commit 59b18f44e944a12930d5e66320d8e19fc69a28f5 was verified locally with the ProfSur gateway and Knowledge Graph overlay. The browser ran 290 screen and tab checks across seven issuers, covered all 24 sidebar destinations, all 11 Econometric Lab tabs per issuer, and all Swiggy Executive Summary selectors. HCCH Knowledge Graph validation was verified. The Econometrics API returned diagnostics for registered issuers without legacy workpapers.
