@@ -94,7 +94,9 @@ def compute_db_baseline(db_path: Path) -> Dict[str, Any]:
     return _DB_BASELINE_CACHE
 
 
-def get_version_telemetry(*, yash_commit: str | None = None) -> Dict[str, Any]:
+def get_version_telemetry(
+    *, yash_commit: str | None = None, cmie_db: Path | None = None,
+) -> Dict[str, Any]:
     """Generate complete version telemetry object conforming to ARCH-PLAN-2026-VER-02."""
     # 1. Check for baked version.json in container root or repo root
     baked_paths = (
@@ -102,7 +104,7 @@ def get_version_telemetry(*, yash_commit: str | None = None) -> Dict[str, Any]:
         REPO_ROOT / "version.json",
         REPO_ROOT.parent / "Platform_Candidates" / "gcp_unified_deploy" / "version.json",
     )
-    for candidate_path in (() if yash_commit is not None else baked_paths):
+    for candidate_path in (() if yash_commit is not None or cmie_db is not None else baked_paths):
         if candidate_path.exists():
             try:
                 with open(candidate_path, "r", encoding="utf-8") as f:
@@ -136,7 +138,9 @@ def get_version_telemetry(*, yash_commit: str | None = None) -> Dict[str, Any]:
 
     # Resolve DB path dynamically
     db_env = os.environ.get("PROFSUR_CAPITAL_STRUCTURE_DB")
-    if db_env and Path(db_env).exists():
+    if cmie_db is not None:
+        db_path = cmie_db
+    elif db_env and Path(db_env).exists():
         db_path = Path(db_env)
     elif (REPO_ROOT / "capital_structure.db").exists():
         db_path = REPO_ROOT / "capital_structure.db"

@@ -1,4 +1,6 @@
+import sqlite3
 import subprocess
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -73,8 +75,16 @@ def test_explicit_yash_revision_generates_fresh_telemetry(tmp_path, monkeypatch)
     monkeypatch.setattr(version_telemetry, "get_git_commit", lambda path: "0123456789")
     assert version_telemetry.get_version_telemetry()["modules"]["yash224"]["commit"] == "stale"
     reviewed = "e" * 40
-    telemetry = version_telemetry.get_version_telemetry(yash_commit=reviewed)
+    cmie_db = tmp_path / "candidate.db"
+    with sqlite3.connect(cmie_db) as connection:
+        connection.execute("CREATE TABLE observations (id INTEGER PRIMARY KEY)")
+    connection.close()
+    telemetry = version_telemetry.get_version_telemetry(yash_commit=reviewed, cmie_db=cmie_db)
     assert telemetry["modules"]["yash224"]["commit"] == reviewed
+    assert telemetry["modules"]["profsur"]["db_baseline"] == {
+        "tables": 1,
+        "sha256": sha256(cmie_db.read_bytes()).hexdigest()[:16],
+    }
 
 
 def test_deploy_cloud_run_supports_immutable_image_digest(tmp_path, monkeypatch):

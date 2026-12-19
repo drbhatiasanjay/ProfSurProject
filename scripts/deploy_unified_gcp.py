@@ -649,7 +649,7 @@ def main() -> int:
     now_utc = datetime.now(timezone.utc)
     rev_suffix = f"r{now_utc.strftime('%Y%m%d-%H%M%S')}-{profsur_head[:8]}"
 
-    telemetry = get_version_telemetry(yash_commit=yash_commit)
+    telemetry = get_version_telemetry(yash_commit=yash_commit, cmie_db=args.cmie_db)
     telemetry["modules"]["profsur"]["commit"] = profsur_head
     telemetry["modules"]["kg"]["commit"] = profsur_head
     telemetry["bundle"]["revision_suffix"] = rev_suffix
