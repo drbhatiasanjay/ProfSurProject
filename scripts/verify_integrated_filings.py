@@ -354,10 +354,8 @@ async def main(args):
                     await picker.locator(f'option[value="{issuer}:{digest}"]').wait_for(state="attached", timeout=10000)
                     assert await picker.input_value() == f"{issuer}:{digest}"
                     if view == "stress_workpapers":
-                        # The loading view has its own buttons with different labels.
-                        ready = main.get_by_role("button", name="1. Beneish M-Score", exact=True)
-                        unavailable = main.get_by_role("heading", name="Econometric workpapers unavailable", exact=True)
-                        await ready.or_(unavailable).first.wait_for(timeout=20000)
+                        # The pre-load view has its own buttons with different labels.
+                        await main.get_by_role("button", name="1. Beneish M-Score", exact=True).wait_for(timeout=20000)
                     if view == "executive_summary_verdict":
                         await page.get_by_role("button", name="Retail IPO Card", exact=True).click(timeout=7500)
                         table = main.locator("table").filter(has=page.get_by_text("CP01", exact=True))
