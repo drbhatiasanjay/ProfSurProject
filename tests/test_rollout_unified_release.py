@@ -42,12 +42,15 @@ def test_public_visual_gate_controls_promotion_and_rollback(monkeypatch, tmp_pat
         "image": digest, "revision": revision, "stable": stable, "policy": f"{profile}-v1",
         "cloud_replay": "full",
     }), encoding="utf-8")
+    publication = tmp_path / "publication.json"
+    publication.write_text("{}", encoding="utf-8")
     monkeypatch.setattr(sys, "argv", [
         "rollout", "--verify-canary" if canary_replay else "--promote",
         "--project", "test-project", "--region", "test-region",
         "--image", digest, "--version", str(version), "--baseline", str(baseline),
         "--receipt", str(receipt), "--public-yash-source", str(source),
         "--public-valuation-db", str(database), "--profile", profile, "--canary-receipt", str(proof),
+        "--publication-evidence", str(publication),
     ])
     for name in ("PROFSUR_ROLE_TEST_PASSWORDS", "PROFSUR_VERIFY_USERNAME", "PROFSUR_VERIFY_PASSWORD"):
         monkeypatch.setenv(name, "test-only")
@@ -106,7 +109,8 @@ def test_public_visual_gate_controls_promotion_and_rollback(monkeypatch, tmp_pat
         else:
             rollout.main()
         assert serving == {stable: 100}
-        assert events == [("canary", "scripts.verify_unified_roles"),
+        assert events == [("canary", "scripts.check_bii_publication_evidence"),
+                          ("canary", "scripts.verify_unified_roles"),
                           ("canary", "scripts.verify_integrated_filings")]
         recorded = json.loads(receipt.read_text(encoding="utf-8"))
         assert recorded.get("cloud_browser_verified", False) == (visual_status == "canary_replay")

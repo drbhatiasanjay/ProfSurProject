@@ -50,6 +50,8 @@ def main() -> None:
     parser.add_argument("--canary-receipt", type=Path)
     parser.add_argument("--verify-canary", action="store_true",
                         help="Run signed-in checks and record the promotion receipt in this script")
+    parser.add_argument("--publication-evidence", type=Path,
+                        help="Approved Pre-IPO publication evidence for a script-verified canary")
     parser.add_argument("--promote", action="store_true")
     parser.add_argument("--baseline", type=Path)
     parser.add_argument("--public-yash-source", type=Path)
@@ -57,6 +59,8 @@ def main() -> None:
     args = parser.parse_args()
     if args.promote and args.verify_canary:
         parser.error("Verify the zero-traffic canary before requesting promotion.")
+    if args.verify_canary and args.publication_evidence is None:
+        parser.error("Script-only canary verification requires approved publication evidence.")
     if args.promote and args.canary_receipt is None:
         parser.error("Production promotion requires the verified canary receipt.")
     if (args.promote or args.verify_canary) and not (args.public_yash_source and args.public_valuation_db):
@@ -85,6 +89,14 @@ def main() -> None:
         ).strip()
         if public_commit != version["modules"]["yash224"]["commit"]:
             parser.error("Signed-in verification requires the rehearsed Pre-IPO source revision.")
+    if args.verify_canary:
+        subprocess.run(
+            [sys.executable, "-m", "scripts.check_bii_publication_evidence",
+             "--evidence", str(args.publication_evidence.resolve(strict=True)),
+             "--database", str(args.public_valuation_db.resolve(strict=True)),
+             "--yash-commit", public_commit, "--valuation-sha256", expected_db],
+            cwd=args.public_yash_source, check=True, timeout=120,
+        )
     suffix = bundle["revision_suffix"]
     if not re.fullmatch(r"r\d{8}-\d{6}-[0-9a-f]{8}", suffix):
         parser.error("Invalid staged revision suffix")
