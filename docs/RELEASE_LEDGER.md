@@ -1,8 +1,52 @@
 # Unified Platform Release Ledger & Compilation Telemetry
 
-## 19 December 2026 integrated GCP production release
+## 19 December 2026 integrated GCP production release · v2026.12.19-1219
 
-Cloud Run `profsur-yash224-unified` in `us-east1` serves 100% of production traffic on `profsur-yash224-unified-r20261219-091350-2dc76031`. The previous revision `profsur-yash224-unified-r20261209-033600-dab00020` is the rollback reference. [Live integrated gateway](https://profsur-yash224-unified-qhzom2yadq-ue.a.run.app)
+The script promoted `profsur-yash224-unified-r20261219-121940-0c73ccdf` to **100% production traffic** on Cloud Run in `tempproject-462219`, `us-east1`. Cloud Run traffic and public `/api/version` independently confirmed the serving revision. The prior 100% revision, `profsur-yash224-unified-r20261219-091350-2dc76031`, is the rollback reference. [Live integrated gateway](https://profsur-yash224-unified-qhzom2yadq-ue.a.run.app)
+
+- **Exact runnable Linux amd64 image** `us-east1-docker.pkg.dev/tempproject-462219/cloud-run-source-deploy/profsur-yash224-unified@sha256:2010d32dd236aeb6f02b297e7ba325cc6e231614751e0063e5c89e9d15ca615d`. The local Linux manifest, registry manifest, and Cloud Run revision matched.
+- **Packaged sources** ProfSurProject `0c73ccdf7fb03a9c4cf1dc50bf38e3061fd3442b` and Yash224 `e789a5dc60618f488c087a8636c002b4e2e6c845`. The tested ProfSur source tree matched the release merge at `093427ff8fe7060070c1c6331e08c97976afb462`. The verifier-only follow-up merged at `339bb1ff572c98d23a5ed23a4da6fb6219f99de6`. [Release PR](https://github.com/drbhatiasanjay/ProfSurProject/pull/11) · [Verifier PR](https://github.com/drbhatiasanjay/ProfSurProject/pull/12)
+- **Packaged data** Valuation SHA-256 `9e04ac0d5c59fb5951300aec211afdc7ce856c639d4fd4559bb9395e043f649c` and CMIE SHA-256 `36403ead20f5ba0e57a9878c49a76e995f2c7943ed10ac8eb3a663a88ac10f91`. Both matched the rehearsed image, and publication evidence revalidated against the unchanged Yash224 commit and valuation snapshot.
+
+### Measured timings
+
+| Step | Duration |
+| --- | ---: |
+| Local staging, including both frontend builds and input checks | 44.71 s |
+| Cached local Docker build | 37.52 s |
+| Artifact Registry upload and Linux manifest verification | 25.68 s |
+| Cloud Run revision creation to the first observed Ready condition on the canary | 29.84 s |
+| First zero-traffic route probe | 15.51 s |
+| Production observation at 100% traffic, 13:10:36–13:25:40 UTC | 15 min 03.48 s |
+| Production promotion and verification, including the fresh paired baseline and live browser checks | 23 min 31.46 s |
+
+The promotion baseline sampled each route 96 times per revision. At 100% traffic, each monitored route received 167 samples. Client p95 was 516 ms for ProfSur and Pre-IPO and ranged from 515 to 562 ms across all monitored routes. The release stayed on the promoted revision through the full monitoring window.
+
+### Verification results
+
+The exact local image passed both workspace flows and a restart sign-in check. The zero-traffic canary retry passed 11 filings and 297 screens with no remaining browser or API failures. It verified 33 exports and recorded eight expected evidence-gated refusals. A separate final stress-workpaper replay passed all 11 filings and 112 subpanel interactions.
+
+| Active profile | Role | Live sign-in | Live ProfSur | Live Pre-IPO and return to ProfSur |
+| --- | --- | --- | --- | --- |
+| `drbhatia` | Admin | Passed | Passed | Passed |
+| `profsurkumar` | Researcher | Passed | Passed | Passed |
+| `skumar` | Researcher | Passed | Passed | Passed |
+| `sbhatia` | Viewer | Passed | Passed | Passed |
+| `guest` | Viewer | Passed | Passed | Passed |
+
+The live smoke check also passed all six screens. It verified the three Foodlink filing versions and Change History, Waaree's EV/EBITDA benchmark across three Peer Studio tabs, and valid Diagnostic Draft downloads from both browser export controls. Statutory export requests for the tested incomplete filing returned the expected evidence refusal.
+
+### Lessons from the canary retries
+
+- Wait for the resolved econometric navigation before collecting tab selectors. Waaree's loading controls were replaced during the first replay, and a similar transient on HCCH passed on isolated retry. The final verifier requires the loaded controls and passed the stress-workpaper view across all 11 filings.
+- Before using either Excel export control, wait until the UI confirms the intended verified filing. The first targeted runs timed out waiting for an export response. The corrected run captured an expected statutory refusal and a successful Diagnostic Draft response from each control, then inspected the downloaded workbooks.
+- Preserve the first failure receipts and recheck on the same immutable digest. The browser-verifier fixes reused the tagged image at 0% traffic. Before requesting promotion, independently confirm both the Cloud Run traffic split and the production version endpoint. The public version read timed out initially and matched the stable revision on retry.
+
+Evidence directory `C:/Users/hemas/.codex/visualizations/2026/11/26/01a217a7-ca79-7500-8ebb-9a0c2dee15a8/release-0c73/`. The first canary attempt is in `canary.json`, the successful replay in `canary-retry/`, and the final targeted checks in `resolved-stress-all-filings/` and `canary-product-final/`. The `production-promotion/` receipts contain the paired baseline, traffic observations, five live role results, screenshots, and final version and digest confirmation.
+
+## 19 December 2026 earlier integrated GCP production release
+
+At the end of this earlier rollout, Cloud Run `profsur-yash224-unified` in `us-east1` served 100% of production traffic on `profsur-yash224-unified-r20261219-091350-2dc76031`. The rollback reference for that rollout was `profsur-yash224-unified-r20261209-033600-dab00020`.
 
 ProfSurProject commit `2dc7603180344345ff86bde84e3f15dab75682dd` and Yash224 commit `e789a5dc60618f488c087a8636c002b4e2e6c845` are packaged in `us-east1-docker.pkg.dev/tempproject-462219/cloud-run-source-deploy/profsur-yash224-unified@sha256:9fcd068f873cbc40c9f952c50e631095b6afff107d0ad9e1c45c071add77d7c1`. The valuation snapshot digest is `9e04ac0d5c59fb5951300aec211afdc7ce856c639d4fd4559bb9395e043f649c` and the CMIE snapshot digest is `36403ead20f5ba0e57a9878c49a76e995f2c7943ed10ac8eb3a663a88ac10f91`. The live version manifest and 8 served frontend file hashes matched the tested release.
 
