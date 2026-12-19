@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import filecmp
 import json
 from hashlib import sha256
@@ -29,7 +30,7 @@ from scripts.deploy_config import (
     resolve_platform_paths,
     verify_cmie_db_integrity,
 )
-from scripts.unified_release_checks import database_identity, file_sha256, verify_version
+from scripts.unified_release_checks import database_identity, file_sha256, release_input_comparison, verify_version
 
 CANARY_TAG = "candidate"
 
@@ -228,7 +229,6 @@ def build_frontends(
         if not dependencies.is_dir() or dependencies.resolve() != dependencies:
             raise ValueError(f"Install private frontend dependencies in {dependencies}")
     print("[2/6] Building ProfSur (/) and Yash224 (/pre-ipo/) frontends in parallel...", flush=True)
-    import concurrent.futures
 
     profsur_env = {"VITE_PRE_IPO_URL": "/pre-ipo/"}
     yash_env = {"VITE_GATEWAY_URL": "/?workspace=gateway"}
@@ -259,7 +259,7 @@ def build_frontends(
         )
         print(f"  OK Yash224 frontend built in {time.time() - t0:.1f}s")
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as executor:
+    with ThreadPoolExecutor(max_workers=2) as executor:
         f1 = executor.submit(build_profsur)
         f2 = executor.submit(build_yash)
         f1.result()
@@ -537,6 +537,16 @@ def verify_staged_frontend(dist: Path, staged: Path) -> None:
 
 
 def main() -> int:
+    start = time.perf_counter()
+    phase_start = start
+    timings = {}
+
+    def finished(name):
+        nonlocal phase_start
+        now = time.perf_counter()
+        timings[name] = round(now - phase_start, 2)
+        phase_start = now
+
     paths = resolve_platform_paths()
     repo_root = get_repo_root()
     yash_source_default = repo_root.parent / "Yash224"
@@ -562,6 +572,7 @@ def main() -> int:
     parser.add_argument("--base-image", required=True)
     parser.add_argument("--shared-ui-sha256", required=True)
     parser.add_argument("--stage-dir", type=Path, default=paths["unified_stage_dir"])
+    parser.add_argument("--compare-version", type=Path, help="Prior reviewed version.json for input comparison")
     parser.add_argument("--yash-valuation-db", type=Path, default=paths["yash_valuation_db"])
     parser.add_argument("--sync-yash", action="store_true", default=True, help="Sync Yash224 to candidate first")
     parser.add_argument("--no-sync-yash", action="store_false", dest="sync_yash")
@@ -635,7 +646,7 @@ def main() -> int:
     print(f"Reviewed Yash224: {yash_source} at {yash_commit}")
     print(f"Stage Directory:   {args.stage_dir}")
 
-    start = time.time()
+    finished("validate_inputs_seconds")
 
     # Step 0: Synchronize both repos to candidates
     sync_profsur_to_candidate(repo_root, args.profsur_candidate)
@@ -664,6 +675,11 @@ def main() -> int:
         "dockerfile_sha256": file_sha256(repo_root / "config" / "unified.Dockerfile"),
         "requirements_sha256": file_sha256(repo_root / "config" / "unified-runtime-requirements.txt"),
     }
+    comparison = None
+    if args.compare_version:
+        comparison = release_input_comparison(
+            json.loads(args.compare_version.read_text(encoding="utf-8-sig")), telemetry
+        )
 
     version_env = {
         "VITE_APP_ENV": "production",
@@ -681,11 +697,18 @@ def main() -> int:
     shutil.copy2(repo_root / "config" / "unified-start.sh", args.stage_dir / "start.sh")
     shutil.copy2(repo_root / "config" / "unified-runtime-requirements.txt", args.stage_dir)
     preflight(project, args.profsur_candidate, args.yash_candidate, args.stage_dir, args.yash_valuation_db, skip_deploy=args.skip_deploy)
+    finished("sync_and_preflight_seconds")
     npm = "npm.cmd" if os.name == "nt" else "npm"
-    for frontend in (args.profsur_candidate / "frontend-react", args.yash_candidate / "frontend"):
-        run(f"{npm} ci --prefer-offline --no-audit --no-fund", cwd=frontend, shell=True)
+    frontends = (args.profsur_candidate / "frontend-react", args.yash_candidate / "frontend")
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        installs = [executor.submit(run, f"{npm} ci --prefer-offline --no-audit --no-fund",
+                                    cwd=frontend, shell=True) for frontend in frontends]
+        for install in installs:
+            install.result()
     stage_shared_ui(args.shared_ui_source, args.yash_candidate / "frontend", args.shared_ui_sha256)
+    finished("install_frontend_dependencies_seconds")
     build_frontends(args.profsur_candidate, args.yash_candidate, version_env=version_env)
+    finished("build_frontends_seconds")
     preipo_dist = args.yash_candidate / "frontend" / "dist"
     index = preipo_dist / "index.html"
     entries = sorted(set(re.findall(r'(?:src|href)="(/pre-ipo/assets/[^"?#]+)"', index.read_text(encoding="utf-8"))))
@@ -726,7 +749,19 @@ def main() -> int:
         args.yash_candidate / "frontend" / "dist", args.stage_dir / "www" / "pre-ipo"
     )
 
-    print(f"\nStaging completed in {time.time() - start:.1f}s.")
+    finished("stage_and_verify_seconds")
+    timings["total_seconds"] = round(time.perf_counter() - start, 2)
+    report = {
+        "scope": "local_stage",
+        "revision_suffix": rev_suffix,
+        "paired_commits": {"profsur": profsur_head, "yash224": yash_commit},
+        "database_inputs": database_inputs,
+        "timings": timings,
+        "input_comparison": comparison,
+    }
+    report_path = args.stage_dir.with_name(f"{args.stage_dir.name}.local-stage.json")
+    report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    print(f"\nStaging completed in {timings['total_seconds']:.1f}s. Receipt: {report_path}")
     return 0
 
 

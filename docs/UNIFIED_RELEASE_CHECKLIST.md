@@ -37,12 +37,26 @@ Keep the stable revision from the canary receipt available before promotion. If 
 
 Run `python scripts/start_unified_preview.py` with the reviewed image digest, independently generated version receipt, paired Yash224 checkout, valuation database, runtime environment file, and output directory. The command exposes a loopback address, checks the runtime identity including the actual Pre-IPO assets, and prints the shareable URL after the signed-in content replay passes. A failed candidate container is removed by Docker. For an existing local preview, run `scripts/verify_integrated_filings.py` with the same inputs and the existing URL.
 
+For a targeted replay against a running gateway, use the same reviewed inputs and let the verifier sign in with the approved test account supplied through its environment.
+
+```powershell
+python -m scripts.verify_integrated_filings --url $GatewayUrl --version $VersionJson --yash-source $YashSource --valuation-db $ValuationDb --output $ReceiptDirectory --smoke --verify-exports
+```
+
+Keep `summary.json`, `runtime-identity.json`, and both product screenshots. The smoke checks confirm Foodlink's registered versions and reviewed change history, Waaree's eligible benchmark across three tabs, and watermarked Diagnostic Draft downloads from both Excel controls. Use the full replay for the local candidate and when the cloud replay policy changes or a broader cloud run is requested.
+
+## Input reuse and local timing
+
+When calling `python -m scripts.deploy_unified_gcp --skip-deploy` with the reviewed source, database, and asset pins, add `--compare-version $PreviousVersionJson` to compare against a prior reviewed staging manifest. Keep the adjacent `<stage name>.local-stage.json` with the local image build receipt. It records input validation, checkout sync, dependency install, frontend build, and staging verification separately. Measure Docker build and startup separately. Cloud upload, build, readiness, and verification require their own measured receipts.
+
+Use the comparison to avoid re-acquiring unchanged inputs. An unchanged Yash224 commit and valuation snapshot make a prior publication packet eligible for revalidation with `scripts.check_bii_publication_evidence`. A change to either requires fresh evidence. Reuse the reviewed CMIE snapshot or shared UI artifact only after verifying its pinned hash. Retry a previously rehearsed image using the recorded immutable digest and its matching verification receipt. Matching source and data pins alone cannot identify a built image.
+
 ## Performance policy
 
 - Before switching traffic, promotion alternates 96 sample batches between the production and tagged canary URLs. Both use the same public routes, request timeout and runner. Each batch checks the stable revision and the candidate release identity through the version API. A different revision or any failed route blocks the cutover.
 - Keep the measured baseline beside the production receipt as `<receipt stem>.baseline.json`. The same absolute and relative limits apply to the paired comparison and monitored cutover. For each route the limit is the lower of its absolute cap and 125% of stable p95, with a 100 ms floor on the relative limit. Keep the first failed receipt and measure a fresh baseline before retrying an unchanged canary.
 - Cloud Run reports gateway startup through the revision's configured HTTP `/healthz` probe and healthy container condition. Check those conditions separately from the public route measurements. A public `/healthz` 404 was generated before the 19 December requests reached the container. Local rehearsals still verify HTTP 200 directly on the startup route.
-- If a promotion check fails, confirm traffic is back on the exact prior revision and preserve the failed receipt. Compare the measured client route p95 with Cloud Run request latency before diagnosing an application regression. The 19 December initial baseline used a different sampling pattern. A paired retry passed with the same limits and the exact same image.
+- If a promotion check fails, preserve the failed receipt. Check `rollback.observed_traffic` and `rollback.public_version`; `rollback.verified` requires them to agree on the prior revision. An unavailable or disagreeing public version needs operator verification even when Cloud Run traffic has converged. The original failure and route details remain in the receipt. Cloud Run request telemetry is advisory and may arrive after the rollback. When available, compare the candidate revision's request latency with the client measurement for the same route and time window.
 
 
 The anonymous gateway probe runs at least 40 observations per route, up to seven concurrent requests, and rejects unexpected HTTP responses. Initial absolute p95 limits are 1,000 ms for readiness, 2,000 ms for UI entry pages and 2,500 ms for version and protected-route checks. Promotion also uses the stricter of the absolute limit and 125% of the stable revision p95, with a 100 ms lower bound on the relative limit. The local release job records time to readiness with a 120-second budget and captures a resource snapshot. The signed-in probe records coverage and response time for each registered filing scorecard. Review these separately from cold-start distributions, export load and production revision telemetry.

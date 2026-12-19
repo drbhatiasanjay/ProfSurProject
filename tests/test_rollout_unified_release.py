@@ -126,6 +126,7 @@ def test_public_visual_gate_controls_promotion_and_rollback(monkeypatch, tmp_pat
 
     monkeypatch.setattr(rollout, "measure_paired_baseline", paired)
     monkeypatch.setattr(rollout, "cloud", cloud)
+    monkeypatch.setattr(rollout, "restored_version", lambda *_: {"status": "verified"})
     monkeypatch.setattr(rollout, "observe", lambda *args, **kwargs: {
         key: {"p95_ms": 1001 if visual_status == "legacy_readiness_slow" and key == "readiness" else 100}
         for key in rollout.ROUTES})

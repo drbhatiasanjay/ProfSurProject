@@ -60,7 +60,40 @@ def test_partial_handoff_cannot_claim_public_verification(tmp_path):
     assert report["checks"]["canary_filings"]["status"] == "unverified"
 
 
-def test_failed_progressive_probe_restores_exact_prior_revision(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("changed", "expected"), [
+    ("", "eligible_for_revalidation"),
+    ("profsur", "eligible_for_revalidation"),
+    ("cmie", "eligible_for_revalidation"),
+    ("yash224", "refresh_required"),
+    ("valuation", "refresh_required"),
+])
+def test_release_input_comparison(changed, expected):
+    from copy import deepcopy
+    from scripts.unified_release_checks import release_input_comparison
+
+    previous = {
+        "modules": {name: {"commit": "a" * 40} for name in ("profsur", "yash224")},
+        "bundle": {"shared_ui_sha256": "a" * 64, "release_inputs": {
+            "base_image": f"example/image@sha256:{'a' * 64}",
+            "databases": {name: {"sha256": "a" * 64} for name in ("cmie", "valuation")},
+            **{f"{name}_sha256": "a" * 64 for name in ("startup", "nginx", "dockerfile", "requirements")},
+        }},
+    }
+    candidate = deepcopy(previous)
+    if changed in candidate["modules"]:
+        candidate["modules"][changed]["commit"] = "b" * 40
+    elif changed:
+        candidate["bundle"]["release_inputs"]["databases"][changed]["sha256"] = "b" * 64
+    result = release_input_comparison(previous, candidate)
+    assert result["changed_inputs"] == ([changed] if changed else [])
+    assert result["publication_evidence"] == expected
+    assert result["image_reuse"] == "exact_digest_and_receipt_required"
+    with pytest.raises(ValueError, match="all release input pins"):
+        release_input_comparison({}, candidate)
+
+
+@pytest.mark.parametrize("version_matches", [True, False])
+def test_failed_progressive_probe_restores_exact_prior_revision(tmp_path, monkeypatch, version_matches):
     stable, suffix = "profsur-yash224-unified-stable", "r20261208-120000-aaaaaaaa"
     revision = f"profsur-yash224-unified-{suffix}"
     digest = f"example/image@sha256:{'b' * 64}"
@@ -113,7 +146,7 @@ def test_failed_progressive_probe_restores_exact_prior_revision(tmp_path, monkey
             state.update({name: int(percent) for name, percent in split.items()})
             splits.append(state.copy())
             return {}
-        return {"status": {"traffic": [
+        return {"status": {"url": "https://public.example", "traffic": [
             *({"revisionName": name, "percent": percent} for name, percent in state.items()),
             {"revisionName": revision, "tag": "candidate-" + sha256(suffix.encode("ascii")).hexdigest()[:12], "url": "https://canary.example"},
         ]}}
@@ -121,15 +154,26 @@ def test_failed_progressive_probe_restores_exact_prior_revision(tmp_path, monkey
     def observe(_url, _version, *, samples, concurrency, duration, cloud_run):
         assert cloud_run is True
         if duration:
-            raise ValueError("Candidate backend returned HTTP 503")
+            raise rollout.RouteProbeError("readiness", 200, observed_status=503)
         return {"readiness": {"samples": samples, "p95_ms": 50, "limit_ms": 1000}}
 
     monkeypatch.setattr(rollout, "cloud", cloud)
     monkeypatch.setattr(rollout, "observe", observe)
+    def public_version(url, revision):
+        assert url == "https://public.example"
+        assert revision == stable and state == {stable: 100}
+        return {"status": "verified" if version_matches else "unverified"}
+
+    monkeypatch.setattr(rollout, "restored_version", public_version)
+    monkeypatch.setattr(rollout.shutil, "which", lambda _: None)
     with pytest.raises(ValueError, match="503"):
         rollout.main()
     assert splits == [{revision: 5, stable: 95}, {stable: 100}]
-    assert json.loads(receipt.read_text(encoding="utf-8"))["status"] == "traffic_rolled_back"
+    recorded = json.loads(receipt.read_text(encoding="utf-8"))
+    assert recorded["status"] == "traffic_rolled_back"
+    assert recorded["failed_route"]["observed_status"] == 503
+    assert recorded["rollback"]["verified"] is version_matches
+    assert recorded["cloud_run_request_latency"]["status"] == "unavailable"
 
 
 def test_paired_baseline_interleaves_hosts_and_rejects_unexpected_stable(monkeypatch):

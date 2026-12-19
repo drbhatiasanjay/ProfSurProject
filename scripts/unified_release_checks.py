@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -53,6 +54,45 @@ def database_identity(path: Path, expected_sha256: str) -> dict:
         "user_version": schema_version,
     }
 
+def release_input_comparison(previous: dict, candidate: dict) -> dict:
+    """Compare pinned inputs. Reuse eligibility does not attest to any artifact."""
+    def pins(version):
+        bundle = version["bundle"]
+        inputs = bundle["release_inputs"]
+        return {
+            **{name: version["modules"][name]["commit"] for name in ("profsur", "yash224")},
+            "shared_ui": bundle["shared_ui_sha256"],
+            **{name: inputs["databases"][name]["sha256"] for name in ("valuation", "cmie")},
+            **{key: inputs[key] for key in (
+                "base_image", "startup_sha256", "nginx_sha256", "dockerfile_sha256", "requirements_sha256",
+            )},
+        }
+
+    try:
+        before, after = pins(previous), pins(candidate)
+        for values in (before, after):
+            for key, value in values.items():
+                pattern = (
+                    r"[0-9a-f]{40}" if key in ("profsur", "yash224")
+                    else r"[^@\s]+@sha256:[0-9a-f]{64}" if key == "base_image"
+                    else r"[0-9a-f]{64}"
+                )
+                if not re.fullmatch(pattern, value):
+                    raise ValueError(f"Invalid release pin: {key}")
+    except (KeyError, TypeError) as exc:
+        raise ValueError("Both manifests must contain all release input pins.") from exc
+
+    changed = sorted(key for key in after if before[key] != after[key])
+    return {
+        "changed_inputs": changed,
+        "unchanged_inputs": sorted(after.keys() - set(changed)),
+        "publication_evidence": (
+            "refresh_required" if {"yash224", "valuation"}.intersection(changed)
+            else "eligible_for_revalidation"
+        ),
+        "image_reuse": "exact_digest_and_receipt_required",
+    }
+
 
 ROUTES = {
     "readiness": ("/healthz", 200, 1000),
@@ -77,6 +117,18 @@ def verify_version(actual: dict, expected: dict) -> None:
             raise ValueError(f"Unexpected running release identity for {key}")
 
 
+class RouteProbeError(ValueError):
+    def __init__(self, name, expected_status, *, observed_status=None, cause=None):
+        self.details = {"name": name, "path": ROUTES[name][0], "expected_status": expected_status}
+        if observed_status is not None:
+            self.details["observed_status"] = observed_status
+            message = f"{name} returned HTTP {observed_status}, expected {expected_status}"
+        else:
+            self.details["error_type"] = type(cause).__name__
+            message = f"{name} probe failed: {cause}"
+        super().__init__(message)
+
+
 def probe_route(url, name, verify):
     path, expected_status, _ = ROUTES[name]
     started = time.monotonic()
@@ -90,8 +142,10 @@ def probe_route(url, name, verify):
     except HTTPError as error:
         status = error.code
         error.close()
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise RouteProbeError(name, expected_status, cause=error) from error
     if status != expected_status:
-        raise ValueError(f"{url}: {name} returned HTTP {status}, expected {expected_status}")
+        raise RouteProbeError(name, expected_status, observed_status=status)
     return (time.monotonic() - started) * 1000
 
 
