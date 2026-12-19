@@ -186,13 +186,16 @@ async def product_smoke(context, base, registry, output):
                 "Diagnostic Draft workbook has the wrong filing identity, formulas, or watermark"
             )
 
-        await visit("FOODLINK", foodlink[0], "corporate_foundations")
-        await expect(page.get_by_text(
-            "Final prospectus. Research uses the disclosures for this filing.", exact=True
-        )).to_be_visible()
-        await check_draft(page.get_by_role("button", name="EXPORT .XLSX", exact=True))
-        await visit("FOODLINK", foodlink[0], "excel_model_studio")
-        await check_draft(page.get_by_role("button", name="Export .xlsx Workbook", exact=True))
+        for view, label in (("corporate_foundations", "EXPORT .XLSX"),
+                            ("excel_model_studio", "Export .xlsx Workbook")):
+            await visit("FOODLINK", foodlink[0], view)
+            await expect(page.get_by_text(
+                "Final prospectus. Research uses the disclosures for this filing.", exact=True
+            )).to_be_visible()
+            try:
+                await check_draft(page.get_by_role("button", name=label, exact=True))
+            except Exception as error:
+                raise AssertionError(f"{view} Diagnostic Draft check failed: {error}") from error
         return {"foodlink_versions": len(foodlink), "waaree_benchmark": key, "diagnostic_downloads": 2}
     finally:
         await page.close()
@@ -353,6 +356,9 @@ async def main(args):
                     picker = page.locator("#dossier-filing-picker")
                     await picker.locator(f'option[value="{issuer}:{digest}"]').wait_for(state="attached", timeout=10000)
                     assert await picker.input_value() == f"{issuer}:{digest}"
+                    if view == "stress_workpapers":
+                        # The pre-load view has its own buttons with different labels.
+                        await main.get_by_role("button", name="1. Beneish M-Score", exact=True).wait_for(timeout=20000)
                     if view == "executive_summary_verdict":
                         await page.get_by_role("button", name="Retail IPO Card", exact=True).click(timeout=7500)
                         table = main.locator("table").filter(has=page.get_by_text("CP01", exact=True))
