@@ -5,8 +5,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -15,6 +16,7 @@ ACCOUNTS = {
     "profsurkumar": "researcher",
     "skumar": "researcher",
     "sbhatia": "viewer",
+    "guest": "viewer",
 }
 DOCUMENTS = "/api/pre-ipo/offline/documents"
 
@@ -88,6 +90,24 @@ def verify(base: str, output: Path, passwords: dict[str, str], replica: str | No
                 expect(terminal.get_by_text("Peer, Sector & Competitor Studio", exact=False).first).to_be_visible()
                 result["preipo_http"] = terminal.request.get(base + DOCUMENTS, timeout=10_000).status
                 assert result["preipo_http"] == 200
+                stage = "verified_filing"
+                picker = terminal.locator("#dossier-filing-picker")
+                terminal.wait_for_function(
+                    """selector => [...document.querySelectorAll(selector)]
+                        .some(option => /^[A-Za-z0-9_-]+:[a-f0-9]{64}$/.test(option.value))""",
+                    arg="#dossier-filing-picker option",
+                )
+                options = picker.locator("option").evaluate_all("options => options.map(option => option.value)")
+                filing = next(value for value in options if re.fullmatch(r"[A-Za-z0-9_-]+:[a-f0-9]{64}", value))
+                issuer, digest = filing.split(":", 1)
+                picker.select_option(filing)
+                expect(picker).to_have_value(filing)
+                query = urlencode({"document_sha256": digest})
+                workpaper = context.request.get(
+                    f"{base}/api/v1/pre-ipo/{issuer}/filing-workpapers?{query}", timeout=15_000
+                )
+                result["filing_workpapers_http"] = workpaper.status
+                assert workpaper.ok and workpaper.json().get("document_sha256") == digest
                 terminal.screenshot(path=output / f"{username}-preipo.png")
                 stage = "back_to_gateway"
                 terminal.get_by_role("link", name="Workspaces", exact=True).click()
