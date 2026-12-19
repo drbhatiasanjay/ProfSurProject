@@ -15,7 +15,6 @@ from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 from zipfile import BadZipFile, ZipFile
 
-from playwright.async_api import async_playwright
 if __package__:
     from .unified_release_checks import file_sha256
 else:
@@ -96,6 +95,8 @@ def export_refusal(kind, payload):
 
 
 async def main(args):
+    from playwright.async_api import async_playwright
+
     BASE = args.url.rstrip("/")
     OUT = args.output
     FILINGS, VIEWS = inputs(args)
