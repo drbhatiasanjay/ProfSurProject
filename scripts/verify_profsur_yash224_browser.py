@@ -17,6 +17,7 @@ import hashlib
 import json
 import re
 import os
+import runpy
 import sqlite3
 import struct
 import time
@@ -153,15 +154,34 @@ def verify(args) -> bool:
         if args.verify_registered_scorecards:
             with sqlite3.connect(f"{args.valuation_db.resolve().as_uri()}?mode=ro", uri=True) as database:
                 filings = database.execute(
-                    "SELECT i.symbol, f.document_sha256 FROM registered_prospectus_filings f "
+                    "SELECT i.symbol, f.document_sha256, f.filing_framework FROM registered_prospectus_filings f "
                     "JOIN issuers i ON i.issuer_id = f.issuer_id "
                     "WHERE f.review_status = 'VERIFIED' ORDER BY i.symbol, f.document_sha256"
                 ).fetchall()
             if not filings:
                 raise RuntimeError("The approved valuation snapshot has no verified prospectuses")
             observed = []
-            for issuer, digest in filings:
+            for issuer, digest, framework in filings:
                 started = time.monotonic()
+                if framework == "SEBI_INVIT":
+                    if args.yash_source is None:
+                        raise ValueError("Pass the reviewed Pre-IPO source to verify an InvIT filing.")
+                    validate_invit = runpy.run_path(
+                        str(args.yash_source / "scripts/check_bii_publication_evidence.py")
+                    )["validate_invit_workpaper"]
+                    payload = response_body(page.request.get(
+                        f"{args.url.rstrip('/')}/api/v1/pre-ipo/{quote(issuer, safe='')}/filing-workpapers",
+                        params={"document_sha256": digest}, timeout=10_000,
+                    ))
+                    counts = validate_invit(payload, issuer, digest)
+                    observed.append({
+                        "issuer": issuer, "document_sha256": digest, "framework": framework,
+                        "elapsed_ms": round((time.monotonic() - started) * 1000),
+                        "diagnostics": dict(counts),
+                    })
+                    continue
+                if framework != "CORPORATE_IND_AS":
+                    raise ValueError(f"Unexpected filing framework {framework!r} for {digest}.")
                 payload = response_body(page.request.get(
                     f"{args.url.rstrip('/')}/api/v1/pre-ipo/{quote(issuer, safe='')}/bii-scorecard",
                     params={"document_sha256": digest}, timeout=10_000,
@@ -590,6 +610,7 @@ def main():
     parser.add_argument("--verify-registered-scorecards", action="store_true")
     parser.add_argument("--expected-profsur-commit", required=True)
     parser.add_argument("--expected-yash-commit", required=True)
+    parser.add_argument("--yash-source", type=Path, help="Reviewed Pre-IPO checkout for InvIT proof")
     parser.add_argument("--expected-filing-margin", help="Required net profit margin for the reviewed filing pilot")
     parser.add_argument("--cmie-db", type=Path, required=True)
     parser.add_argument("--valuation-db", type=Path, required=True)
