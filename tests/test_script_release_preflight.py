@@ -6,7 +6,23 @@ import pytest
 
 from scripts.deploy_unified_gcp import stage_bundle, sync_yash_to_candidate
 from scripts.unified_release_checks import database_identity, file_sha256
-from scripts.verify_integrated_filings import export_identity, export_refusal
+from scripts.verify_integrated_filings import export_identity, export_refusal, invit_screen_heading
+
+
+@pytest.mark.parametrize(
+    ("view", "heading"),
+    [
+        ("stress_workpapers", "InvIT executive summary"),
+        ("executive_summary_verdict", "InvIT executive summary"),
+        ("corporate_foundations", "InvIT filing foundations"),
+        ("peer_comps", "InvIT peer comparison"),
+        ("ipo_valuation_risk", "InvIT valuation"),
+        ("pdf_evidence", None),
+        ("excel_model_studio", None),
+    ],
+)
+def test_invit_route_uses_the_registered_framework_panel(view, heading):
+    assert invit_screen_heading(view) == heading
 
 
 def test_yash_sync_keeps_reviewed_frontend_and_models(tmp_path):

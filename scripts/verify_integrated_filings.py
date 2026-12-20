@@ -34,6 +34,18 @@ EXTRAS = {
                               "Industry Landscape & Post-IPO Ripple", "Forensic SWOT & Basis for Price"],
     "peer_comps": ["CMIE Raw", "Audited Annual", "Prospectus Figures", "Offer-Date Multiples", "Yahoo & BSE XBRL"],
 }
+
+
+def invit_screen_heading(view):
+    if view in {"pdf_evidence", "provenance_ledger", "methodology_almanac", "excel_model_studio"}:
+        return None
+    return {
+        "corporate_foundations": "InvIT filing foundations",
+        "peer_comps": "InvIT peer comparison",
+        "ipo_valuation_risk": "InvIT valuation",
+    }.get(view, "InvIT executive summary")
+
+
 def inputs(args):
     with sqlite3.connect(args.valuation_db.resolve().as_uri() + "?mode=ro&immutable=1", uri=True) as database:
         filings = database.execute(
@@ -203,7 +215,7 @@ async def product_smoke(context, base, registry, output):
 
 
 async def main(args):
-    from playwright.async_api import async_playwright
+    from playwright.async_api import async_playwright, expect
 
     BASE = args.url.rstrip("/")
     OUT = args.output
@@ -284,6 +296,7 @@ async def main(args):
         checked = []
         scorecards = []
         invit_diagnostics = []
+        invit_records = {}
         probes = []
         exports = []
         checkpoint_rows = {}
@@ -312,6 +325,7 @@ async def main(args):
                     if validate_invit is None:
                         raise ValueError("InvIT verifier is missing from the approved checkout.")
                     counts = validate_invit(payload, issuer, digest)
+                    invit_records[digest] = payload["invit"]["diagnostics"]
                     result["correct_filing"] = True
                     invit_diagnostics.append({"issuer": issuer, "hash": digest, "counts": dict(counts)})
                 probes.append(result)
@@ -382,13 +396,25 @@ async def main(args):
                     picker = page.locator("#dossier-filing-picker")
                     await picker.locator(f'option[value="{issuer}:{digest}"]').wait_for(state="attached", timeout=10000)
                     assert await picker.input_value() == f"{issuer}:{digest}"
-                    if view == "stress_workpapers":
+                    heading = invit_screen_heading(view) if digest in invit_filings else None
+                    if heading:
+                        pane = main.get_by_role("region", name=heading, exact=True)
+                        await pane.get_by_role("heading", name=heading, exact=True).wait_for(timeout=20000)
+                        result["framework"] = "SEBI_INVIT"
+                        if heading in {"InvIT executive summary", "InvIT valuation"}:
+                            diagnostics = invit_records[digest]
+                            await expect(pane.get_by_role("article")).to_have_count(len(diagnostics))
+                            for diagnostic in diagnostics:
+                                card = pane.get_by_role("heading", name=diagnostic["label"], exact=True).locator(
+                                    "xpath=ancestor::article"
+                                )
+                                value = diagnostic["value"]
+                                await expect(card).to_contain_text("Not calculated" if value is None else str(value))
+                                if diagnostic["status"] == "NOT_CALCULATED":
+                                    await expect(card).to_contain_text(diagnostic["explanation"])
+                    elif view == "stress_workpapers":
                         # The pre-load view has its own buttons with different labels.
                         await main.get_by_role("button", name="1. Beneish M-Score", exact=True).wait_for(timeout=20000)
-                    if view == "executive_summary_verdict" and digest in invit_filings:
-                        heading = main.get_by_role("heading", name="InvIT executive summary")
-                        await heading.wait_for(timeout=20000)
-                        result["framework"] = "SEBI_INVIT"
                     if view == "executive_summary_verdict" and digest not in invit_filings:
                         await page.get_by_role("button", name="Retail IPO Card", exact=True).click(timeout=7500)
                         table = main.locator("table").filter(has=page.get_by_text("CP01", exact=True))
