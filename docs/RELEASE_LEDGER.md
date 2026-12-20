@@ -1,5 +1,21 @@
 # Unified Platform Release Ledger & Compilation Telemetry
 
+## 20 December 2026 integrated GCP production release · v2026.12.20-1735
+
+Cloud Run promoted the verified image without MCP to **100% production traffic** in `us-east1`. The monitored traffic window ran from 18:16:10 to 18:31:10 UTC. The previous production revision, `profsur-yash224-unified-r20261219-121940-0c73ccdf`, is the rollback reference. [Live integrated gateway](https://profsur-yash224-unified-qhzom2yadq-ue.a.run.app)
+
+| Release input | Verified identity |
+| --- | --- |
+| Serving revision | `profsur-yash224-unified-r20261220-173520-d6a488fb` |
+| Image digest | `sha256:e8e99b7c4d0ab442ef89db7a9d5221302e179c3afae42b45ea4b71b800b41eee` |
+| ProfSurProject | `d6a488fb6cfd193d4a4fc7696115db976320cac5` |
+| Yash224 | `199415417d85de59d212be6aec0e18f28d701e94` |
+| Valuation database | Generation `1797774707507641`, SHA-256 `e14926c44b3d01c71dda2d0437b6fe1684c1c373cb09f52371e7dfb2dc9e7694` |
+| CMIE database | Generation `1797775271534236`, SHA-256 `de3f8c2d5bcc77d251e7c395ba3317ee9c60cd2112f109505117855248cbdcd0` |
+| Publication evidence | Generation `1797788033364337`, SHA-256 `f27bf302255614e534f224ace0526431fcd825ccce72c9a6cfb72d3630bb4e3a` |
+
+The zero-traffic canary passed five signed-in role checks, 513 screens across 19 filings, the InvIT-specific replay, and the authenticated workspace round trip. It verified 55 supported exports and recorded 16 expected evidence-based refusals. The first promotion attempt stopped on a baseline request timeout before traffic moved. The retry passed monitoring, public researcher sign-in, and six public smoke screens across two filing versions. [Release run](https://github.com/drbhatiasanjay/ProfSurProject/actions/runs/50657484973) · [Canary proof](https://github.com/drbhatiasanjay/ProfSurProject/actions/runs/50657484973/artifacts/17378884489) · [Production proof](https://github.com/drbhatiasanjay/ProfSurProject/actions/runs/50657484973/artifacts/17381790327)
+
 ## 19 December 2026 integrated GCP production release · v2026.12.19-1219
 
 The script promoted `profsur-yash224-unified-r20261219-121940-0c73ccdf` to **100% production traffic** on Cloud Run in `tempproject-462219`, `us-east1`. Cloud Run traffic and public `/api/version` independently confirmed the serving revision. The prior 100% revision, `profsur-yash224-unified-r20261219-091350-2dc76031`, is the rollback reference. [Live integrated gateway](https://profsur-yash224-unified-qhzom2yadq-ue.a.run.app)
