@@ -6,12 +6,35 @@ import sys
 import pytest
 
 from scripts import rollout_unified_release as rollout
+from scripts.confirm_unified_canary import confirm_zero_traffic
+
+
+@pytest.mark.parametrize("changed", [None, "status", "stable", "traffic", "tag", "url"])
+def test_receipt_is_sealed_only_while_the_verified_tag_has_zero_traffic(changed):
+    proof = {
+        "status": "pending" if changed == "status" else "canary_verified",
+        "stable": "stable", "revision": "candidate",
+        "traffic_before": {"stable": 100},
+        "canary_url": "https://canary.example",
+    }
+    service = {"status": {"traffic": [
+        {"revisionName": "other" if changed == "stable" else "stable",
+         "percent": 95 if changed == "traffic" else 100},
+        {"revisionName": "candidate", "tag": None if changed == "tag" else "candidate-tag",
+         "percent": 5 if changed == "traffic" else 0,
+         "url": "https://other.example" if changed == "url" else "https://canary.example"},
+    ]}}
+    if changed is None:
+        confirm_zero_traffic(proof, service)
+    else:
+        with pytest.raises(ValueError):
+            confirm_zero_traffic(proof, service)
 
 
 @pytest.mark.parametrize("visual_status", [
     "passed", "all_roles", "failed", "wrong_snapshot", "legacy_readiness", "legacy_readiness_5xx",
     "legacy_readiness_slow", "wrong_canary", "prototype", "prototype_wrong_cap",
-    "canary_replay", "canary_replay_failure", "paired", "paired_slow", "paired_stale",
+    "canary_replay", "canary_replay_failure", "paired", "paired_slow", "paired_stale", "smoke_only",
 ])
 def test_public_visual_gate_controls_promotion_and_rollback(monkeypatch, tmp_path, visual_status):
     source = tmp_path / "yash"
@@ -44,7 +67,7 @@ def test_public_visual_gate_controls_promotion_and_rollback(monkeypatch, tmp_pat
     proof.write_text(json.dumps({
         "status": "canary_verified", "cloud_browser_verified": visual_status != "wrong_canary",
         "image": digest, "revision": revision, "stable": stable, "policy": f"{profile}-v1",
-        "cloud_replay": "full",
+        "cloud_replay": "smoke" if visual_status == "smoke_only" else "full",
     }), encoding="utf-8")
     publication = tmp_path / "publication.json"
     publication.write_text("{}", encoding="utf-8")
@@ -75,7 +98,8 @@ def test_public_visual_gate_controls_promotion_and_rollback(monkeypatch, tmp_pat
                     {"type": "ContainerHealthy", "status": "True"}, {"type": "Ready", "status": "True"}
                 ]},
                 "metadata": {
-                    "labels": {"integrated-release-policy": f"{profile}-v1"} if args[-1] == revision else {},
+                    "labels": {"integrated-release-policy": f"{profile}-v1"}
+                    if args[-1] == revision or visual_status == "smoke_only" else {},
                     "annotations": {"autoscaling.knative.dev/maxScale":
                                     "2" if visual_status == "prototype_wrong_cap" else "1"},
                 },
@@ -148,7 +172,7 @@ def test_public_visual_gate_controls_promotion_and_rollback(monkeypatch, tmp_pat
         with pytest.raises(SystemExit) as error:
             rollout.main()
         assert error.value.code == 2 and events == [] and not receipt.exists()
-    elif visual_status == "wrong_canary":
+    elif visual_status in {"wrong_canary", "smoke_only"}:
         with pytest.raises(ValueError, match="Canary receipt"):
             rollout.main()
         assert events == []

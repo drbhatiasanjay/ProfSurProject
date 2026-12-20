@@ -13,7 +13,7 @@ on:
         options: [prototype, shared]
         default: prototype
       full_cloud_checks:
-        description: Repeat the full GCP canary replay after infrastructure or schema changes
+        description: Request full verification for a canary-only run. Promotion always requires the full replay.
         type: boolean
         default: false
       promote:
@@ -29,7 +29,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  canary:
+  build:
+    name: Build and pin the release image
     if: github.ref == 'refs/heads/master'
     runs-on: [self-hosted, linux, unified-release]
     environment: unified-canary
@@ -38,10 +39,8 @@ jobs:
       id-token: write
     timeout-minutes: 75
     outputs:
-      image: ${{ steps.rehearse.outputs.image }}
+      checkpoint: ${{ steps.checkpoint.outputs.artifact-id }}
     env:
-      PROFILE: ${{ inputs.profile }}
-      FULL_CLOUD_CHECKS: ${{ inputs.full_cloud_checks }}
       YASH_COMMIT: ${{ inputs.yash_commit }}
       YASH_REPOSITORY: ${{ vars.YASH_REPOSITORY }}
       YASH_READ_TOKEN: ${{ secrets.YASH_READ_TOKEN }}
@@ -58,15 +57,6 @@ jobs:
       IMAGE_REPOSITORY: ${{ vars.UNIFIED_IMAGE_REPOSITORY }}
       PROJECT_ID: ${{ vars.UNIFIED_PROJECT }}
       REGION: ${{ vars.UNIFIED_REGION }}
-      LOCAL_AUTH_STATE: ${{ vars.UNIFIED_LOCAL_AUTH_STATE }}
-      CLOUD_AUTH_STATE: ${{ vars.UNIFIED_CANARY_AUTH_STATE }}
-      RUNTIME_ENV_FILE: ${{ vars.UNIFIED_LOCAL_RUNTIME_ENV }}
-      PROFSUR_VERIFY_USERNAME: ${{ secrets.PROFSUR_VERIFY_USERNAME }}
-      PROFSUR_VERIFY_PASSWORD: ${{ secrets.PROFSUR_VERIFY_PASSWORD }}
-      PROFSUR_ROLE_TEST_PASSWORDS: ${{ secrets.PROFSUR_ROLE_TEST_PASSWORDS }}
-      AUTH_DSN_SECRET: ${{ vars.UNIFIED_AUTH_DSN_SECRET }}
-      CLOUD_SQL_INSTANCE: ${{ vars.UNIFIED_CLOUD_SQL_INSTANCE }}
-      RUNTIME_SERVICE_ACCOUNT: ${{ vars.UNIFIED_RUNTIME_SERVICE_ACCOUNT }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -76,34 +66,20 @@ jobs:
         with:
           workload_identity_provider: ${{ vars.UNIFIED_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.UNIFIED_DEPLOY_SERVICE_ACCOUNT }}
-      - id: rehearse
-        name: Stage and verify the exact container locally and on the canary
+      - name: Validate publication evidence and push the release digest
         shell: bash
         run: |
           set -euo pipefail
           export GIT_TERMINAL_PROMPT=0
-          [[ "$YASH_COMMIT" =~ ^[0-9a-f]{40}$ ]]
-          [[ "$YASH_REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]
+          source scripts/unified_release_job.sh
+          work="$(mktemp -d)"
+          proof="$RUNNER_TEMP/unified-build-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          mkdir -p "$proof"
+          trap 'rm -rf -- "$work"' EXIT
+          checkout_yash
           [[ "$CMIE_OBJECT" =~ ^gs://.+#[0-9]+$ && "$VALUATION_OBJECT" =~ ^gs://.+#[0-9]+$ ]]
           [[ "$RELEASE_EVIDENCE_OBJECT" =~ ^gs://.+#[0-9]+$ ]]
           [[ "$RELEASE_EVIDENCE_SHA256" =~ ^[0-9a-f]{64}$ ]]
-          [[ -n "$RUNTIME_SERVICE_ACCOUNT" ]]
-          work="$(mktemp -d)"
-          proof="$RUNNER_TEMP/unified-receipt-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          mkdir "$proof"
-          container=""
-          replica=""
-          trap 'if [[ -n "$replica" ]]; then docker rm -f "$replica" >/dev/null; fi; if [[ -n "$container" ]]; then docker rm -f "$container" >/dev/null; fi; rm -rf -- "$work"' EXIT
-          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$YASH_READ_TOKEN" | base64 -w0)" \
-            clone --branch master --single-branch "https://github.com/$YASH_REPOSITORY.git" "$work/yash"
-          assert_master_heads() {
-            [[ "$(git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$YASH_READ_TOKEN" | base64 -w0)" \
-              ls-remote "https://github.com/$YASH_REPOSITORY.git" refs/heads/master | cut -f1)" == "$YASH_COMMIT" ]]
-            [[ "$(git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$PROFSUR_READ_TOKEN" | base64 -w0)" \
-              ls-remote origin refs/heads/master | cut -f1)" == "$GITHUB_SHA" ]]
-          }
-          [[ "$(git -C "$work/yash" rev-parse HEAD)" == "$YASH_COMMIT" ]]
-          assert_master_heads
           gcloud storage cp "$CMIE_OBJECT" "$work/cmie.db"
           gcloud storage cp "$VALUATION_OBJECT" "$work/valuation.db"
           gcloud storage cp "$RELEASE_EVIDENCE_OBJECT" "$work/publication-evidence.json"
@@ -119,10 +95,10 @@ jobs:
             --yash-valuation-db "$work/valuation.db" --valuation-db-sha256 "$VALUATION_SHA256" \
             --shared-ui-source "$SHARED_UI_PATH" --shared-ui-sha256 "$SHARED_UI_SHA256" --base-image "$BASE_IMAGE"
           cp "$work/stage/version.json" "$proof/version.json"
-          python -c 'import json, os; print(json.dumps({k: os.environ[k] for k in ("CMIE_OBJECT", "VALUATION_OBJECT")}, indent=2))' \
+          python -c 'import json, os; print(json.dumps({k: os.environ[k] for k in ("CMIE_OBJECT", "VALUATION_OBJECT", "RELEASE_EVIDENCE_OBJECT", "RELEASE_EVIDENCE_SHA256")}, indent=2))' \
             > "$proof/storage-generations.json"
           tag="$IMAGE_REPOSITORY:run-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          export DOCKER_CONFIG="$RUNNER_TEMP/profsur-release-docker"
+          export DOCKER_CONFIG="$work/docker-config"
           mkdir -p "$DOCKER_CONFIG"
           gcloud auth configure-docker "${IMAGE_REPOSITORY%%/*}" --quiet
           docker build --pull --platform linux/amd64 --build-arg "BASE_IMAGE=$BASE_IMAGE" -t "$tag" "$work/stage"
@@ -130,6 +106,77 @@ jobs:
           docker push "$tag"
           image="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$tag" | awk -v prefix="$IMAGE_REPOSITORY@" 'index($0,prefix)==1')"
           [[ "$image" =~ @sha256:[0-9a-f]{64}$ ]]
+          printf '%s\n' "$image" > "$proof/image.txt"
+      - id: checkpoint
+        uses: actions/upload-artifact@v4
+        with:
+          name: unified-build-checkpoint-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/unified-build-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 30
+          if-no-files-found: error
+
+  rehearse:
+    name: Rehearse the pinned image locally
+    needs: build
+    runs-on: [self-hosted, linux, unified-release]
+    environment: unified-canary
+    permissions:
+      contents: read
+      id-token: write
+    timeout-minutes: 75
+    env:
+      PROFILE: ${{ inputs.profile }}
+      YASH_COMMIT: ${{ inputs.yash_commit }}
+      YASH_REPOSITORY: ${{ vars.YASH_REPOSITORY }}
+      YASH_READ_TOKEN: ${{ secrets.YASH_READ_TOKEN }}
+      PROFSUR_READ_TOKEN: ${{ github.token }}
+      LOCAL_AUTH_STATE: ${{ vars.UNIFIED_LOCAL_AUTH_STATE }}
+      RUNTIME_ENV_FILE: ${{ vars.UNIFIED_LOCAL_RUNTIME_ENV }}
+      PROFSUR_VERIFY_USERNAME: ${{ secrets.PROFSUR_VERIFY_USERNAME }}
+      PROFSUR_VERIFY_PASSWORD: ${{ secrets.PROFSUR_VERIFY_PASSWORD }}
+      PROFSUR_ROLE_TEST_PASSWORDS: ${{ secrets.PROFSUR_ROLE_TEST_PASSWORDS }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Authenticate the dedicated release identity
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3
+        with:
+          workload_identity_provider: ${{ vars.UNIFIED_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.UNIFIED_DEPLOY_SERVICE_ACCOUNT }}
+      - name: Require the upstream checkpoint
+        env:
+          ARTIFACT_ID: ${{ needs.build.outputs.checkpoint }}
+        shell: bash
+        run: '[[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]'
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.build.outputs.checkpoint }}
+          path: ${{ runner.temp }}/unified-inputs-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Run the early authenticated smoke and full local replay
+        shell: bash
+        run: |
+          set -euo pipefail
+          export GIT_TERMINAL_PROMPT=0
+          source scripts/unified_release_job.sh
+          work="$(mktemp -d)"
+          inputs="$RUNNER_TEMP/unified-inputs-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          proof="$RUNNER_TEMP/unified-rehearsal-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          mkdir -p "$proof"
+          container=""
+          replica=""
+          cleanup() {
+            if [[ -n "$replica" ]]; then docker rm -f "$replica" >/dev/null || true; fi
+            if [[ -n "$container" ]]; then docker rm -f "$container" >/dev/null || true; fi
+            rm -rf -- "$work"
+          }
+          trap cleanup EXIT
+          load_release_inputs
+          restore_database CMIE_OBJECT cmie "$work/cmie.db"
+          cp "$inputs/version.json" "$inputs/storage-generations.json" "$proof/"
+          export DOCKER_CONFIG="$work/docker-config"
+          mkdir -p "$DOCKER_CONFIG"
+          gcloud auth configure-docker "$(cut -d / -f 1 <<< "$image")" --quiet
           auth_env=(--env PROFSUR_REQUIRE_SHARED_AUTH=1)
           if [[ "$PROFILE" == prototype ]]; then
             auth_env=(--env PROFSUR_REQUIRE_SHARED_AUTH=0 --env PROFSUR_AUTH_DSN=)
@@ -137,27 +184,15 @@ jobs:
           container="$(docker run -d --env-file "$RUNTIME_ENV_FILE" "${auth_env[@]}" --cpus 2 --memory 4g \
             -p 127.0.0.1::8080 "$image")"
           local_url="http://$(docker port "$container" 8080/tcp)"
-          python scripts/unified_release_checks.py --url "$local_url" --version "$proof/version.json" \
+          python scripts/unified_release_checks.py --url "$local_url" --version "$inputs/version.json" \
             --startup-budget-seconds 120 --output "$proof/local-performance.json"
-          verify_browser() {
-            python scripts/verify_profsur_yash224_browser.py --url "$1" --channel default \
-              --storage-state "$2" --output "$3" --verify-gateway-access --verify-registered-scorecards --defer-successful-excel \
-              --expected-profsur-commit "$GITHUB_SHA" --expected-yash-commit "$YASH_COMMIT" \
-                --cmie-db "$work/cmie.db" --valuation-db "$work/valuation.db" --yash-source "$work/yash"
-          }
-          verify_filings() {
-            local url="$1" output="$2"
-            shift 2
-            python scripts/verify_integrated_filings.py --url "$url" --version "$proof/version.json" \
-              --yash-source "$work/yash" --valuation-db "$work/valuation.db" --output "$output" --verify-exports "$@"
-          }
-          python scripts/verify_unified_roles.py --url "$local_url" --output "$proof/local-roles"
-          verify_filings "$local_url" "$proof/local-filings"
+          echo "::group::Early authenticated smoke"
+          python scripts/verify_unified_roles.py --url "$local_url" --account skumar --output "$proof/early-roles"
           if [[ "$PROFILE" == shared ]]; then
             replica="$(docker run -d --env-file "$RUNTIME_ENV_FILE" "${auth_env[@]}" --cpus 2 --memory 4g \
               -p 127.0.0.1::8080 "$image")"
             replica_url="http://$(docker port "$replica" 8080/tcp)"
-            python scripts/unified_release_checks.py --url "$replica_url" --version "$proof/version.json" \
+            python scripts/unified_release_checks.py --url "$replica_url" --version "$inputs/version.json" \
               --startup-budget-seconds 120 --output "$proof/replica-performance.json"
             python scripts/verify_unified_roles.py --url "$local_url" --replica-url "$replica_url" \
               --output "$proof/local-cross-instance-roles"
@@ -165,15 +200,90 @@ jobs:
             docker restart "$container" >/dev/null
             # Docker can assign a different host port after restarting the container.
             local_url="http://$(docker port "$container" 8080/tcp)"
-            python scripts/unified_release_checks.py --url "$local_url" --version "$proof/version.json" \
+            python scripts/unified_release_checks.py --url "$local_url" --version "$inputs/version.json" \
               --startup-budget-seconds 120 --output "$proof/restart-performance.json"
             python scripts/verify_unified_roles.py --url "$local_url" --account skumar --output "$proof/restart-roles"
-            verify_filings "$local_url" "$proof/restart-filings" --smoke
           fi
           verify_browser "$local_url" "$LOCAL_AUTH_STATE" "$proof/local-browser"
+          verify_filings "$local_url" "$proof/early-filings" --smoke
+          echo "::endgroup::"
+          echo "::group::Full local replay"
+          python scripts/verify_unified_roles.py --url "$local_url" --output "$proof/local-roles"
+          verify_filings "$local_url" "$proof/local-filings"
           [[ "$(docker inspect --format '{{.State.Running}} {{.State.OOMKilled}}' "$container")" == 'true false' ]]
           docker stats --no-stream --format '{{json .}}' "$container" > "$proof/local-resource-snapshot.json"
           assert_master_heads
+          echo "::endgroup::"
+      - name: Write the local rehearsal handoff
+        if: always()
+        shell: bash
+        run: python scripts/write_release_handoff.py --evidence "$RUNNER_TEMP/unified-rehearsal-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: unified-rehearsal-proof-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/unified-rehearsal-${{ github.run_id }}-${{ github.run_attempt }}
+          retention-days: 14
+
+  canary:
+    name: Verify the zero-traffic Cloud Run canary
+    needs: [build, rehearse]
+    runs-on: [self-hosted, linux, unified-release]
+    environment: unified-canary
+    permissions:
+      contents: read
+      id-token: write
+    timeout-minutes: 75
+    outputs:
+      checkpoint: ${{ steps.verified.outputs.artifact-id }}
+    env:
+      PROFILE: ${{ inputs.profile }}
+      FULL_CLOUD_CHECKS: ${{ inputs.promote || inputs.full_cloud_checks }}
+      YASH_COMMIT: ${{ inputs.yash_commit }}
+      YASH_REPOSITORY: ${{ vars.YASH_REPOSITORY }}
+      YASH_READ_TOKEN: ${{ secrets.YASH_READ_TOKEN }}
+      PROFSUR_READ_TOKEN: ${{ github.token }}
+      PROJECT_ID: ${{ vars.UNIFIED_PROJECT }}
+      REGION: ${{ vars.UNIFIED_REGION }}
+      CLOUD_AUTH_STATE: ${{ vars.UNIFIED_CANARY_AUTH_STATE }}
+      PROFSUR_VERIFY_USERNAME: ${{ secrets.PROFSUR_VERIFY_USERNAME }}
+      PROFSUR_VERIFY_PASSWORD: ${{ secrets.PROFSUR_VERIFY_PASSWORD }}
+      PROFSUR_ROLE_TEST_PASSWORDS: ${{ secrets.PROFSUR_ROLE_TEST_PASSWORDS }}
+      AUTH_DSN_SECRET: ${{ vars.UNIFIED_AUTH_DSN_SECRET }}
+      CLOUD_SQL_INSTANCE: ${{ vars.UNIFIED_CLOUD_SQL_INSTANCE }}
+      RUNTIME_SERVICE_ACCOUNT: ${{ vars.UNIFIED_RUNTIME_SERVICE_ACCOUNT }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Authenticate the dedicated release identity
+        uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3
+        with:
+          workload_identity_provider: ${{ vars.UNIFIED_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ vars.UNIFIED_DEPLOY_SERVICE_ACCOUNT }}
+      - name: Require the upstream checkpoint
+        env:
+          ARTIFACT_ID: ${{ needs.build.outputs.checkpoint }}
+        shell: bash
+        run: '[[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]'
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.build.outputs.checkpoint }}
+          path: ${{ runner.temp }}/unified-inputs-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Deploy the pinned digest and verify it at zero traffic
+        shell: bash
+        run: |
+          set -euo pipefail
+          export GIT_TERMINAL_PROMPT=0
+          source scripts/unified_release_job.sh
+          work="$(mktemp -d)"
+          inputs="$RUNNER_TEMP/unified-inputs-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          proof="$RUNNER_TEMP/unified-canary-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          mkdir -p "$proof"
+          trap 'rm -rf -- "$work"' EXIT
+          load_release_inputs
+          restore_database CMIE_OBJECT cmie "$work/cmie.db"
+          cp "$inputs/version.json" "$inputs/storage-generations.json" "$inputs/pre-ipo-publication-gate.json" "$proof/"
           deployment_options=(--profile "$PROFILE" --runtime-service-account "$RUNTIME_SERVICE_ACCOUNT")
           if [[ "$PROFILE" == shared ]]; then
             deployment_options+=(--auth-dsn-secret "$AUTH_DSN_SECRET")
@@ -181,7 +291,7 @@ jobs:
           fi
           if [[ "$FULL_CLOUD_CHECKS" == true ]]; then deployment_options+=(--full-cloud-checks); fi
           python -m scripts.rollout_unified_release --project "$PROJECT_ID" --region "$REGION" \
-            --image "$image" --version "$proof/version.json" --receipt "$proof/canary.json" "${deployment_options[@]}"
+            --image "$image" --version "$inputs/version.json" --receipt "$proof/canary.json" "${deployment_options[@]}"
           canary="$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["canary_url"])' "$proof/canary.json")"
           cloud_replay="$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["cloud_replay"])' "$proof/canary.json")"
           case "$cloud_replay" in
@@ -191,27 +301,36 @@ jobs:
               verify_browser "$canary" "$CLOUD_AUTH_STATE" "$proof/canary-browser"
               ;;
             smoke)
+              [[ "$FULL_CLOUD_CHECKS" == false ]]
               python scripts/verify_unified_roles.py --url "$canary" --account skumar --output "$proof/canary-roles"
               verify_filings "$canary" "$proof/canary-filings" --smoke
               ;;
             *) exit 1 ;;
           esac
-          python -c 'import json,sys; from pathlib import Path; p=Path(sys.argv[1]); receipt=json.loads(p.read_text()); receipt["cloud_browser_verified"]=True; p.write_text(json.dumps(receipt, indent=2)+"\n")' "$proof/canary.json"
-          echo "image=$image" >> "$GITHUB_OUTPUT"
+          assert_master_heads
+          gcloud run services describe profsur-yash224-unified --project "$PROJECT_ID" --region "$REGION" --format json \
+            | python -m scripts.confirm_unified_canary "$proof/canary.json"
       - name: Write the evidence-based handoff
         if: always()
         shell: bash
-        run: python scripts/write_release_handoff.py --evidence "$RUNNER_TEMP/unified-receipt-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+        run: python scripts/write_release_handoff.py --evidence "$RUNNER_TEMP/unified-canary-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: unified-canary-proof
-          path: ${{ runner.temp }}/unified-receipt-${{ github.run_id }}-${{ github.run_attempt }}
+          name: unified-canary-proof-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/unified-canary-${{ github.run_id }}-${{ github.run_attempt }}
           retention-days: 14
+      - id: verified
+        uses: actions/upload-artifact@v4
+        with:
+          name: unified-verified-canary-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/unified-canary-${{ github.run_id }}-${{ github.run_attempt }}/canary.json
+          retention-days: 30
+          if-no-files-found: error
 
   promote:
     if: inputs.promote
-    needs: canary
+    needs: [build, canary]
     runs-on: [self-hosted, linux, unified-release]
     environment: unified-production
     permissions:
@@ -222,9 +341,7 @@ jobs:
       PROJECT_ID: ${{ vars.UNIFIED_PROJECT }}
       REGION: ${{ vars.UNIFIED_REGION }}
       RUNTIME_SERVICE_ACCOUNT: ${{ vars.UNIFIED_RUNTIME_SERVICE_ACCOUNT }}
-      IMAGE: ${{ needs.canary.outputs.image }}
       PROFILE: ${{ inputs.profile }}
-      FULL_CLOUD_CHECKS: ${{ inputs.full_cloud_checks }}
       PROFSUR_ROLE_TEST_PASSWORDS: ${{ secrets.PROFSUR_ROLE_TEST_PASSWORDS }}
       PROFSUR_VERIFY_USERNAME: ${{ secrets.PROFSUR_VERIFY_USERNAME }}
       PROFSUR_VERIFY_PASSWORD: ${{ secrets.PROFSUR_VERIFY_PASSWORD }}
@@ -244,41 +361,49 @@ jobs:
       - name: Set up the promotion evidence directory
         shell: bash
         run: printf 'PROMOTION_PROOF=%s/unified-promotion-%s-%s\n' "$RUNNER_TEMP" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
+      - name: Require the upstream checkpoint
+        env:
+          ARTIFACT_ID: ${{ needs.build.outputs.checkpoint }}
+        shell: bash
+        run: '[[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]'
       - uses: actions/download-artifact@v4
         with:
-          name: unified-canary-proof
-          path: ${{ env.PROMOTION_PROOF }}
+          artifact-ids: ${{ needs.build.outputs.checkpoint }}
+          path: ${{ runner.temp }}/unified-inputs-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Require the upstream checkpoint
+        env:
+          ARTIFACT_ID: ${{ needs.canary.outputs.checkpoint }}
+        shell: bash
+        run: '[[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]'
+      - uses: actions/download-artifact@v4
+        with:
+          artifact-ids: ${{ needs.canary.outputs.checkpoint }}
+          path: ${{ runner.temp }}/unified-canary-receipt-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Promote by digest with monitored traffic and rollback
         shell: bash
         run: |
           set -euo pipefail
           export GIT_TERMINAL_PROMPT=0
-          [[ "$(git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$PROFSUR_READ_TOKEN" | base64 -w0)" \
-            ls-remote origin refs/heads/master | cut -f1)" == "$GITHUB_SHA" ]]
-          [[ "$(git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf 'x-access-token:%s' "$YASH_READ_TOKEN" | base64 -w0)" \
-            ls-remote "https://github.com/$YASH_REPOSITORY.git" refs/heads/master | cut -f1)" == "$YASH_COMMIT" ]]
+          source scripts/unified_release_job.sh
           work="$(mktemp -d)"
+          inputs="$RUNNER_TEMP/unified-inputs-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          canary_proof="$RUNNER_TEMP/unified-canary-receipt-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           trap 'rm -rf -- "$work"' EXIT
-          valuation_object="$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["VALUATION_OBJECT"])' "$PROMOTION_PROOF/storage-generations.json")"
-          [[ "$valuation_object" =~ ^gs://.+#[0-9]+$ ]]
-          gcloud storage cp "$valuation_object" "$work/valuation.db"
-          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $(printf '%s' "x-access-token:$YASH_READ_TOKEN" | base64 -w0)" \
-            clone --branch master --single-branch "https://github.com/$YASH_REPOSITORY.git" "$work/yash"
-          [[ "$(git -C "$work/yash" rev-parse HEAD)" == "$YASH_COMMIT" ]]
+          load_release_inputs
+          cp "$inputs/version.json" "$inputs/storage-generations.json" "$PROMOTION_PROOF/"
+          cp "$canary_proof/canary.json" "$PROMOTION_PROOF/"
           [[ -n "$RUNTIME_SERVICE_ACCOUNT" ]]
-          promotion_options=(--profile "$PROFILE" --canary-receipt "$PROMOTION_PROOF/canary.json" --runtime-service-account "$RUNTIME_SERVICE_ACCOUNT")
-          if [[ "$FULL_CLOUD_CHECKS" == true ]]; then promotion_options+=(--full-cloud-checks); fi
-          python -m scripts.rollout_unified_release --promote --project "$PROJECT_ID" --region "$REGION" "${promotion_options[@]}" \
+          python -m scripts.rollout_unified_release --promote --full-cloud-checks --project "$PROJECT_ID" --region "$REGION" \
+            --profile "$PROFILE" --runtime-service-account "$RUNTIME_SERVICE_ACCOUNT" --canary-receipt "$PROMOTION_PROOF/canary.json" \
             --public-yash-source "$work/yash" --public-valuation-db "$work/valuation.db" \
-            --image "$IMAGE" --version "$PROMOTION_PROOF/version.json" \
-            --receipt "$PROMOTION_PROOF/promotion.json"
+            --image "$image" --version "$inputs/version.json" --receipt "$PROMOTION_PROOF/promotion.json"
       - name: Write the promotion handoff
         if: always()
         run: python scripts/write_release_handoff.py --evidence "$PROMOTION_PROOF"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: unified-promotion-proof
+          name: unified-promotion-proof-${{ github.run_attempt }}
           path: |
             ${{ env.PROMOTION_PROOF }}/promotion.json
             ${{ env.PROMOTION_PROOF }}/promotion.baseline.json

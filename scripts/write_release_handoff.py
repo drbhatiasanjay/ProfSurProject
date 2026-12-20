@@ -39,7 +39,9 @@ def handoff(root: Path) -> dict:
         passed = (
             isinstance(browser, dict)
             and browser.get("filings", 0) > 0
-            and browser.get("scorecards_in_browser") == browser["filings"]
+            and isinstance(browser.get("scorecards_in_browser"), int)
+            and isinstance(browser.get("invit_filings_verified", 0), int)
+            and browser["scorecards_in_browser"] + browser.get("invit_filings_verified", 0) == browser["filings"]
             and browser.get("screens_with_failures") == 0
             and browser.get("api_failures") == []
             and browser.get("screen_http_findings") == []
