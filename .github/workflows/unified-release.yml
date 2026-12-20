@@ -130,7 +130,7 @@ jobs:
             python scripts/verify_profsur_yash224_browser.py --url "$1" --channel default \
               --storage-state "$2" --output "$3" --verify-gateway-access --verify-registered-scorecards --defer-successful-excel \
               --expected-profsur-commit "$GITHUB_SHA" --expected-yash-commit "$YASH_COMMIT" \
-              --cmie-db "$work/cmie.db" --valuation-db "$work/valuation.db"
+                --cmie-db "$work/cmie.db" --valuation-db "$work/valuation.db" --yash-source "$work/yash"
           }
           verify_filings() {
             local url="$1" output="$2"

@@ -5,6 +5,7 @@ import asyncio
 import json
 import os
 import re
+import runpy
 import sqlite3
 import time
 from collections import Counter
@@ -207,6 +208,20 @@ async def main(args):
     BASE = args.url.rstrip("/")
     OUT = args.output
     FILINGS, VIEWS = inputs(args)
+    with sqlite3.connect(args.valuation_db.resolve().as_uri() + "?mode=ro&immutable=1", uri=True) as database:
+        frameworks = dict(database.execute(
+            "SELECT document_sha256, filing_framework FROM registered_prospectus_filings "
+            "WHERE review_status='VERIFIED'"
+        ))
+    if {frameworks[digest] for _, digest in FILINGS} - {"CORPORATE_IND_AS", "SEBI_INVIT"}:
+        raise ValueError("The release contains an unsupported filing framework.")
+    invit_filings = {digest for _, digest in FILINGS if frameworks[digest] == "SEBI_INVIT"}
+    validate_invit = (
+        runpy.run_path(str(args.yash_source / "scripts/check_bii_publication_evidence.py"))[
+            "validate_invit_workpaper"
+        ]
+        if invit_filings else None
+    )
     expected = json.loads(args.version.read_text(encoding="utf-8"))
     preview = expected["bundle"].get("local_preview")
     release = expected["bundle"].get("release_inputs")
@@ -268,13 +283,17 @@ async def main(args):
             await login_page.close()
         checked = []
         scorecards = []
+        invit_diagnostics = []
         probes = []
         exports = []
         checkpoint_rows = {}
         lock = asyncio.Semaphore(args.workers)
 
         async def filing_api(issuer, digest):
-            for kind in ("bii-scorecard", "filing-workpapers", "peer-comps"):
+            api_checks = ("filing-workpapers", "peer-comps")
+            if digest not in invit_filings:
+                api_checks = ("bii-scorecard", *api_checks)
+            for kind in api_checks:
                 path = f"/api/v1/pre-ipo/{issuer}/{kind}?document_sha256={digest}"
                 external = await context.request.get(BASE + path, timeout=12000)
                 result = {"issuer": issuer, "hash": digest, "api": kind,
@@ -289,9 +308,16 @@ async def main(args):
                     scorecards.append({"issuer": issuer, "hash": digest,
                                        **{key: payload["scorecard"][key] for key in
                                           ("calculated_count","pending_count","not_applicable_count","total_count")}})
+                if kind == "filing-workpapers" and external.ok and digest in invit_filings:
+                    if validate_invit is None:
+                        raise ValueError("InvIT verifier is missing from the approved checkout.")
+                    counts = validate_invit(payload, issuer, digest)
+                    result["correct_filing"] = True
+                    invit_diagnostics.append({"issuer": issuer, "hash": digest, "counts": dict(counts)})
                 probes.append(result)
             if args.verify_exports:
-                for kind in ("pdf", "pptx", "excel"):
+                formats = ("excel",) if digest in invit_filings else ("pdf", "pptx", "excel")
+                for kind in formats:
                     key = "snapshot_hash" if kind == "excel" else "document_sha256"
                     started = time.monotonic()
                     response = await context.request.get(
@@ -359,7 +385,11 @@ async def main(args):
                     if view == "stress_workpapers":
                         # The pre-load view has its own buttons with different labels.
                         await main.get_by_role("button", name="1. Beneish M-Score", exact=True).wait_for(timeout=20000)
-                    if view == "executive_summary_verdict":
+                    if view == "executive_summary_verdict" and digest in invit_filings:
+                        heading = main.get_by_role("heading", name="InvIT executive summary")
+                        await heading.wait_for(timeout=20000)
+                        result["framework"] = "SEBI_INVIT"
+                    if view == "executive_summary_verdict" and digest not in invit_filings:
                         await page.get_by_role("button", name="Retail IPO Card", exact=True).click(timeout=7500)
                         table = main.locator("table").filter(has=page.get_by_text("CP01", exact=True))
                         await table.wait_for(timeout=20000)
@@ -469,6 +499,7 @@ async def main(args):
     (OUT / "screen-review.json").write_text(json.dumps(checked, indent=2), encoding="utf-8")
     (OUT / "filing-api-parity.json").write_text(json.dumps(probes, indent=2), encoding="utf-8")
     (OUT / "scorecards.json").write_text(json.dumps(scorecards, indent=2), encoding="utf-8")
+    (OUT / "invit-diagnostics.json").write_text(json.dumps(invit_diagnostics, indent=2), encoding="utf-8")
     (OUT / "filing-exports.json").write_text(json.dumps(exports, indent=2), encoding="utf-8")
     exclusions = [
         {"issuer": issuer, "filing_sha256": digest, "checkpoint": row["checkpoint_id"],
@@ -486,6 +517,7 @@ async def main(args):
         "screen_http_findings": Counter(tuple(rt) for x in effective for rt in x["unexpected_http"]).most_common(),
         "subpanels":sum(len(x["subpanels"]) for x in effective), "scorecards_in_browser": sum(len(x.get("checkpoints", []))==12 for x in effective),
         "scored": sum(x["calculated_count"] for x in scorecards), "pending":sum(x["pending_count"] for x in scorecards),
+               "invit_filings_verified": len(invit_diagnostics),
         "not_applicable":sum(x["not_applicable_count"] for x in scorecards),
         "api_failures": api_failures, "api_parity":sum(x["equal"] for x in comparisons), "api_comparisons":len(comparisons),
         "exports": dict(Counter(item["result"] for item in exports)), "product_smoke": product}
