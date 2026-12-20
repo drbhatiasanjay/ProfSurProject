@@ -2,13 +2,44 @@ import json
 import sqlite3
 import sys
 from hashlib import sha256
+from io import BytesIO
 from shutil import copy2
 
 import pytest
 
 from scripts.unified_release_checks import database_identity, file_sha256, verify_version
 from scripts import rollout_unified_release as rollout
+from scripts import unified_release_checks as release_checks
 from scripts.write_release_handoff import handoff
+
+
+def test_startup_retries_a_connection_reset(tmp_path, monkeypatch):
+    version = tmp_path / "version.json"
+    version.write_text("{}", encoding="utf-8")
+    output = tmp_path / "performance.json"
+    attempts = []
+
+    def health_probe(url, *, timeout):
+        attempts.append((url, timeout))
+        if len(attempts) == 1:
+            raise ConnectionResetError("starting")
+        return BytesIO()
+
+    monkeypatch.setattr(
+        sys, "argv",
+        ["probe", "--url", "http://localhost", "--version", str(version),
+         "--output", str(output), "--startup-budget-seconds", "120"],
+    )
+    monkeypatch.setattr(release_checks, "urlopen", health_probe)
+    monkeypatch.setattr(release_checks.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(release_checks, "observe", lambda *_args: {})
+
+    release_checks.main()
+
+    assert len(attempts) == 2
+    assert output.is_file()
+    receipt = json.loads(output.with_suffix(".startup.json").read_text(encoding="utf-8"))
+    assert receipt["budget_ms"] == 120_000
 
 
 def test_approved_database_records_exact_snapshot_and_schema(tmp_path):

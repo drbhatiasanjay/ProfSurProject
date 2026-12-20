@@ -229,7 +229,7 @@ def main() -> None:
                     raise TimeoutError("Both backends did not become ready within the startup budget")
                 with urlopen(args.url.rstrip("/") + "/healthz", timeout=min(remaining, 2)):
                     break
-            except (URLError, TimeoutError):
+            except (URLError, TimeoutError, ConnectionResetError):
                 if time.monotonic() >= deadline:
                     raise
                 time.sleep(0.5)
