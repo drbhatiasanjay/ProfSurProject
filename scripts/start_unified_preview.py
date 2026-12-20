@@ -21,16 +21,20 @@ def main() -> None:
     parser.add_argument("--verify-exports", action="store_true")
     parser.add_argument("--memory", default="4g", help="Match the target Cloud Run memory limit")
     parser.add_argument("--port", type=int, default=0, help="Loopback port, or zero to allocate one")
+    parser.add_argument("--startup-timeout-seconds", type=int, default=180, help="Backend readiness deadline")
     args = parser.parse_args()
     if not re.fullmatch(r"(?:[^@\s]+@)?sha256:[0-9a-f]{64}", args.image):
         parser.error("Supply an immutable local image ID or registry digest")
     if not 0 <= args.port <= 65535:
         parser.error("Invalid port")
+    if args.startup_timeout_seconds <= 0:
+        parser.error("The startup timeout must be positive")
     for path in (args.version, args.valuation_db, args.runtime_env):
         if path and not path.is_file():
             parser.error(f"Required input is not a file: {path}")
 
     options = ["--env-file", str(args.runtime_env)] if args.runtime_env else []
+    options.extend(["--env", f"UNIFIED_STARTUP_TIMEOUT_SECONDS={args.startup_timeout_seconds}"])
     binding = f"127.0.0.1:{args.port if args.port else ''}:8080"
     container = subprocess.check_output(
         ["docker", "run", "--rm", "-d", "--cpus", "2", "--memory", args.memory,
@@ -42,7 +46,7 @@ def main() -> None:
         if not re.fullmatch(r"127\.0\.0\.1:\d+", address):
             raise RuntimeError("The preview must use a single loopback binding")
         base = f"http://{address}"
-        deadline = time.monotonic() + 120
+        deadline = time.monotonic() + args.startup_timeout_seconds + 10
         while True:
             try:
                 with urlopen(base + "/healthz", timeout=2) as ready:
