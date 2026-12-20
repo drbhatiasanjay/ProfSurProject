@@ -163,6 +163,8 @@ jobs:
               --output "$proof/local-cross-instance-roles"
           else
             docker restart "$container" >/dev/null
+            # Docker can assign a different host port after restarting the container.
+            local_url="http://$(docker port "$container" 8080/tcp)"
             python scripts/unified_release_checks.py --url "$local_url" --version "$proof/version.json" \
               --startup-budget-seconds 120 --output "$proof/restart-performance.json"
             python scripts/verify_unified_roles.py --url "$local_url" --account skumar --output "$proof/restart-roles"
