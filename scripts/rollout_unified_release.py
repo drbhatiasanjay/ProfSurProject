@@ -152,6 +152,7 @@ def main() -> None:
     parser.add_argument("--receipt", type=Path, required=True)
     parser.add_argument("--auth-dsn-secret", help="Secret Manager name and pinned version for the shared auth DSN")
     parser.add_argument("--cloud-sql-instance", help="Optional Cloud SQL instance connection name")
+    parser.add_argument("--runtime-service-account", help="Least-privilege Cloud Run runtime identity")
     parser.add_argument("--profile", choices=("prototype", "shared"), default="shared")
     parser.add_argument("--full-cloud-checks", action="store_true")
     parser.add_argument("--canary-receipt", type=Path)
@@ -263,6 +264,8 @@ def main() -> None:
                 auth_flags.extend(("--set-cloudsql-instances", args.cloud_sql_instance))
             else:
                 auth_flags.append("--clear-cloudsql-instances")
+        if args.runtime_service_account:
+            auth_flags.extend(("--service-account", args.runtime_service_account))
         cloud(
             "deploy", service, "--image", args.image,
             "--revision-suffix", suffix, "--no-traffic", "--tag", tag,
@@ -274,6 +277,8 @@ def main() -> None:
     deployed = cloud("revisions", "describe", revision, **target)
     if deployed["status"]["imageDigest"].rsplit("@", 1)[-1] != args.image.rsplit("@", 1)[-1]:
         raise RuntimeError("Cloud Run revision digest differs from the rehearsed image")
+    if args.runtime_service_account and deployed["spec"].get("serviceAccountName") != args.runtime_service_account:
+        raise RuntimeError("Cloud Run revision runtime identity differs from the requested identity")
     metadata = deployed["metadata"]
     if metadata.get("labels", {}).get("integrated-release-policy") != policy:
         raise RuntimeError("Cloud Run revision release profile differs from the rehearsal")

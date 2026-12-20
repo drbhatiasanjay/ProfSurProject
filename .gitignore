@@ -79,4 +79,5 @@ batch_result*/
 ProjSurKGdocfiles/
 node_modules/
 scripts/node_modules/
+gha-creds-*.json
 *.zip
