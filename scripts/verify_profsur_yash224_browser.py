@@ -426,32 +426,20 @@ def verify(args) -> bool:
         # ---------------------------------------------------------------------
         def exercise_issuer_switching_and_return():
             switched = {}
-            # Test switching to TATA TECH
-            tata_btn = terminal_page.locator("button:has-text('Tata Tech'), button:has-text('TATATECH')").first
-            if tata_btn.is_visible():
-                tata_btn.click()
-                terminal_page.wait_for_timeout(1500)
-                switched["TATATECH"] = "Switched to Tata Tech"
+            issuer_select = terminal_page.get_by_label("Company and filing", exact=True)
+            for symbol in ("TATA_TECH", "NTPCGREEN", "HCCB"):
+                issuer_select.select_option(symbol)
+                expect(issuer_select).to_have_value(re.compile(rf"^{symbol}(?::[0-9a-f]{{64}})?$"))
+                switched[symbol] = issuer_select.input_value()
 
-            # Test switching to NTPC GREEN
-            ntpc_btn = terminal_page.locator("button:has-text('NTPC Green'), button:has-text('NTPCGREEN')").first
-            if ntpc_btn.is_visible():
-                ntpc_btn.click()
-                terminal_page.wait_for_timeout(1500)
-                switched["NTPCGREEN"] = "Switched to NTPC Green"
-
-            # Test switching to HCCB (Unpriced filing)
-            hccb_btn = terminal_page.locator("button:has-text('Hindustan Coca-Cola'), button:has-text('HCCB')").first
-            if hccb_btn.is_visible():
-                hccb_btn.click()
-                terminal_page.wait_for_timeout(1500)
-                switched["HCCB"] = "Switched to HCCB (marked PENDING / Unpriced)"
-
-            # Follow the actual workspace switcher and reuse the same session.
             return_btn = terminal_page.get_by_role("link", name="Workspaces", exact=True)
             expect(return_btn).to_be_visible()
             return_btn.click()
-            expect(terminal_page.get_by_role("button", name="Launch CMIE Public Universe")).to_be_visible()
+            terminal_page.wait_for_url(
+                lambda url: origin(url) == origin(args.url) and urlsplit(url).path == "/",
+                wait_until="domcontentloaded", timeout=30_000,
+            )
+            expect(terminal_page.get_by_role("button", name="Launch CMIE Public Universe")).to_be_visible(timeout=30_000)
             expect(terminal_page.locator("input[type='password']")).to_have_count(0)
 
             switched["return_navigation"] = "Returned to WorkspaceGateway"
