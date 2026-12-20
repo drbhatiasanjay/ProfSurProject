@@ -2,9 +2,9 @@
 
 Updates for Dual-Source Peer Diligence Engine Verification:
 - Opening Peer Diligence loads CMIE without requesting NSE.
-- Selecting NSE triggers the telemetry lookup.
+- Loading the NSE Market Tape from the source audit log triggers the telemetry lookup.
 - Clicking Refresh triggers the explicit POST refresh request.
-- Uses current tab names: CMIE Fundamentals, NSE Live Telemetry (MCP), 1. PEER COMPARE, 2. SECTOR COMPARISON, etc.
+- Exercises Peer Compare, Sector Comparison, Head-to-Head, IPO Valuation, and Post-IPO Risk.
 - Tests unavailable Excel state (unpriced / unreviewed filing) separately from successful export with accepted inputs.
 - Exercises Financial Research, Historical Market Research, Filing Evidence, Issuer Switching, and Return Navigation.
 - Records Git revisions, SQLite database hashes, and telemetry evidence.
@@ -281,18 +281,19 @@ def verify(args) -> bool:
         # CHECK 2: Select NSE to test lookup
         # ---------------------------------------------------------------------
         def verify_nse_lookup():
-            nse_tab = terminal_page.get_by_role('button', name='NSE Market Data', exact=True)
-            expect(nse_tab).to_be_visible()
+            terminal_page.get_by_text("Source Audit Log: CMIE Vintage Exclusions", exact=False).click()
+            load_tape = terminal_page.get_by_role("button", name="Load NSE Market Tape", exact=True)
+            expect(load_tape).to_be_visible()
 
             with terminal_page.expect_response(
-                lambda res: ("peer-nse" in res.url) and res.status in (200, 304)
+                lambda res: urlsplit(res.url).path.endswith("/peer-nse") and res.request.method == "GET"
             ) as nse_response:
-                nse_tab.click()
+                load_tape.click()
 
-            terminal_page.wait_for_timeout(1500)
             res = nse_response.value
-            body = res.json()
-            retrieval_status = body.get("retrieval_status") or body.get("connection_state") or "LIVE"
+            retrieval_status = response_body(res)["retrieval_status"]
+            assert retrieval_status in {"VERIFIED_MCP", "OFFLINE_CACHE", "NO_DATA"}, retrieval_status
+            expect(terminal_page.get_by_role("button", name="Refresh NSE Tape", exact=True)).to_be_enabled()
             return {"endpoint": urlsplit(res.url).path, "status": res.status, "retrieval_status": retrieval_status}
 
         check("02_select_nse_lookup", verify_nse_lookup)
@@ -301,20 +302,22 @@ def verify(args) -> bool:
         # CHECK 3: Click Refresh to test explicit request
         # ---------------------------------------------------------------------
         def verify_nse_explicit_refresh():
-            refresh_btn = terminal_page.locator("button:has-text('Refresh Telemetry'), button:has-text('Refresh')").first
+            refresh_btn = terminal_page.get_by_role("button", name="Refresh NSE Tape", exact=True)
             expect(refresh_btn).to_be_visible()
 
             with terminal_page.expect_response(
-                lambda res: "peer-nse/refresh" in res.url
+                lambda res: urlsplit(res.url).path.endswith("/peer-nse/refresh") and res.request.method == "POST"
             ) as refresh_response:
                 refresh_btn.click()
 
-            terminal_page.wait_for_timeout(1500)
             res = refresh_response.value
-            assert res.ok, f"NSE Refresh returned HTTP {res.status}"
-            assert res.request.method == "POST"
-            assert isinstance(res.json(), dict)
-            return {"endpoint": urlsplit(res.url).path, "status": res.status, "action": "explicit_refresh_ok"}
+            body = response_body(res)
+            refresh_status = res.headers.get("x-mcp-status")
+            assert refresh_status in {"VERIFIED_MCP", "NO_VERIFIED_REFRESH"}, refresh_status
+            if refresh_status == "NO_VERIFIED_REFRESH":
+                assert body["retrieval_status"] in {"OFFLINE_CACHE", "NO_DATA"}
+                assert "NSE refresh unavailable" in body["warning_message"]
+            return {"endpoint": urlsplit(res.url).path, "status": res.status, "refresh_status": refresh_status}
 
         check("03_nse_explicit_refresh", verify_nse_explicit_refresh)
 
@@ -325,7 +328,7 @@ def verify(args) -> bool:
             verified = []
             for label, heading in (
                 ("Sector Comparison", "Sector Comparison"),
-                ("Head-to-Head", "Head-to-Head Operating Comparison"),
+                ("Head-to-Head", "Head-to-Head"),
             ):
                 terminal_page.get_by_role("button", name=label, exact=True).click()
                 expect(terminal_page.get_by_role("heading", name=heading, exact=True)).to_be_visible()
@@ -335,13 +338,12 @@ def verify(args) -> bool:
             terminal_page.get_by_test_id("nav-ipo_valuation_risk").click()
             expect(terminal_page.get_by_role("heading", name="IPO Valuation & Post-IPO Risk", exact=True)).to_be_visible()
             expect(terminal_page.get_by_role("button", name="Peer Compare", exact=True)).to_have_count(0)
-            for label, heading in (
-                ("IPO Valuation", "WACA Step-Up"),
-                ("Post-IPO Risk", "Post-IPO Risk"),
-            ):
-                terminal_page.get_by_role("button", name=label, exact=True).click()
-                expect(terminal_page.get_by_role("heading", name=heading, exact=True)).to_be_visible()
-                verified.append(label)
+            terminal_page.get_by_role("button", name="IPO Valuation", exact=True).click()
+            expect(terminal_page.get_by_role("heading", name="WACA Step-Up", exact=True)).to_be_visible()
+            terminal_page.get_by_role("button", name="Post-IPO Risk", exact=True).click()
+            risk = terminal_page.get_by_role("region", name="Post-IPO risk and lock-in overhang", exact=True)
+            expect(risk.get_by_text("180-Day Pre-IPO & Promoter Lock-In Cliff", exact=True)).to_be_visible()
+            verified.extend(["IPO Valuation", "Post-IPO Risk"])
             return {"verified_tabs": ["Peer Compare", *verified]}
 
         check("04_peer_subtabs_navigation", verify_current_subtabs)
@@ -486,32 +488,27 @@ def verify(args) -> bool:
         def verify_knowledge_graph_evidence():
             terminal_page.reload(wait_until="domcontentloaded")
             graph = terminal_page.get_by_test_id("nav-knowledge_graph")
-            swiggy = terminal_page.get_by_role("button", name="Swiggy", exact=True).first
-            issuer_select = terminal_page.locator('select:has(option[value="HCCH"])').first
-            swiggy.click()
-            graph.click()
-            expect(terminal_page.get_by_text("Knowledge Graph evidence is unavailable for this issuer.", exact=False)).to_be_visible()
-            terminal_page.screenshot(path=str(output / "10_kg_unsupported_issuer.png"), animations="disabled")
-
-            issuer_select.select_option("HCCH")
-            graph.click()
-            validated = terminal_page.get_by_text("SHACL VALIDATED", exact=True)
-            expect(validated).to_be_visible(timeout=30_000)
-            terminal_page.screenshot(path=str(output / "10_kg_hcch_validated.png"), animations="disabled")
-
-            audit_path = "**/api/pre-ipo/kg/shacl-audit/HCCH"
-            terminal_page.route(audit_path, lambda route: route.fulfill(status=503))
-            try:
-                swiggy.click()
+            issuer_select = terminal_page.get_by_label("Company and filing", exact=True)
+            request_checkpoint = len(observed_requests)
+            filings = {}
+            for symbol in ("SWIGGY", "HCCH"):
+                issuer_select.select_option(symbol)
+                expect(issuer_select).to_have_value(re.compile(rf"^{symbol}:[0-9a-f]{{64}}$"))
+                digest = issuer_select.input_value().split(":", 1)[1]
                 graph.click()
-                expect(terminal_page.get_by_text("Knowledge Graph evidence is unavailable for this issuer.", exact=False)).to_be_visible()
-                issuer_select.select_option("HCCH")
-                graph.click()
-                expect(terminal_page.get_by_text("SHACL AUDIT UNAVAILABLE", exact=True)).to_be_visible()
-                expect(validated).to_have_count(0)
-            finally:
-                terminal_page.unroute(audit_path)
-            return {"unsupported_issuer": "visible", "hcch_audit": "verified", "failed_audit": "visible unavailable"}
+                expect(terminal_page.get_by_role(
+                    "heading", name=f"SECTION VI: FIBO FILING LINEAGE GRAPH · {symbol}", exact=True,
+                )).to_be_visible()
+                expect(terminal_page.get_by_text(f"SHA: {digest[:14]}", exact=False)).to_be_visible()
+                expect(terminal_page.get_by_text("ACCEPTED LEDGER", exact=False)).to_be_visible()
+                expect(terminal_page.get_by_text(
+                    "External Neo4j queries and SHACL validation are unavailable.", exact=False,
+                )).to_be_visible()
+                expect(terminal_page.get_by_text("SHACL VALIDATED", exact=True)).to_have_count(0)
+                terminal_page.screenshot(path=str(output / f"10_kg_{symbol.lower()}_filing.png"), animations="disabled")
+                filings[symbol] = digest
+            assert not any("/api/pre-ipo/kg/" in url for url in observed_requests[request_checkpoint:])
+            return {"filings": filings, "external_graph_validation": "unavailable"}
 
         check("10_knowledge_graph_evidence", verify_knowledge_graph_evidence)
 
