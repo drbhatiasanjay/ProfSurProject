@@ -7,6 +7,8 @@ import pytest
 
 from models import version_telemetry
 from scripts.deploy_unified_gcp import (
+    YASH_PEER_RUNTIME_FILES,
+    copy_yash_peer_runtime,
     require_reviewed_yash_source,
     verify_staged_frontend,
     verify_staged_yash_source,
@@ -52,6 +54,28 @@ def test_stage_checks_the_actual_backend_bytes(reviewed_source, tmp_path):
     verify_staged_yash_source(root, staged)
     (staged / "api/legacy.py").touch()
     with pytest.raises(RuntimeError, match="Unexpected Yash224"):
+        verify_staged_yash_source(root, staged)
+
+
+def test_stage_packages_only_reviewed_peer_runtime_files(reviewed_source, tmp_path):
+    root, _ = reviewed_source
+    staged = tmp_path / "bundle"
+    (staged / "api").mkdir(parents=True)
+    (staged / "api/server.py").write_bytes((root / "api/server.py").read_bytes())
+    for tree in (root, staged):
+        (tree / "backend_engine").mkdir()
+        (tree / "backend_engine/peer_refresh.py").touch()
+    (root / "scripts").mkdir()
+    for path in YASH_PEER_RUNTIME_FILES:
+        (root / path).write_text(path, encoding="utf-8")
+    (root / "scripts/offline_only.py").touch()
+    _git(root, "add", "backend_engine/peer_refresh.py", *YASH_PEER_RUNTIME_FILES)
+    copy_yash_peer_runtime(root, staged)
+    verify_staged_yash_source(root, staged)
+    assert not (staged / "scripts/offline_only.py").exists()
+
+    (staged / "scripts/cmie_peer_fields.json").write_text("stale", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="cmie_peer_fields.json differs"):
         verify_staged_yash_source(root, staged)
 
 
