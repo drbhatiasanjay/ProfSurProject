@@ -91,6 +91,21 @@ def test_partial_handoff_cannot_claim_public_verification(tmp_path):
     assert report["checks"]["canary_filings"]["status"] == "unverified"
 
 
+@pytest.mark.parametrize(("invit_filings", "expected"), [(0, "failed"), (1, "passed")])
+def test_handoff_counts_verified_invit_filings_separately(tmp_path, invit_filings, expected):
+    filing = tmp_path / "canary-filings"
+    filing.mkdir()
+    (filing / "summary.json").write_text(json.dumps({
+        "filings": 19,
+        "scorecards_in_browser": 18,
+        "invit_filings_verified": invit_filings,
+        "screens_with_failures": 0,
+        "api_failures": [],
+        "screen_http_findings": [],
+    }), encoding="utf-8")
+    assert handoff(tmp_path)["checks"]["canary_filings"]["status"] == expected
+
+
 @pytest.mark.parametrize(("changed", "expected"), [
     ("", "eligible_for_revalidation"),
     ("profsur", "eligible_for_revalidation"),

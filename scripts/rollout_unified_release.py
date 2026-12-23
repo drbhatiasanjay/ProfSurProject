@@ -233,9 +233,9 @@ def main() -> None:
             or canary_proof.get("revision") != revision
             or canary_proof.get("stable") != stable
             or canary_proof.get("policy") != policy
-            or canary_proof.get("cloud_replay") not in ("full", mode)
+            or canary_proof.get("cloud_replay") != "full"
         ):
-            raise ValueError("Canary receipt does not establish browser verification for this rollout.")
+            raise ValueError("Canary receipt does not establish full zero-traffic verification for this rollout.")
     receipt = {
         "image": args.image, "revision": revision, "stable": stable, "policy": policy,
         "cloud_replay": canary_proof["cloud_replay"] if args.promote else mode,
