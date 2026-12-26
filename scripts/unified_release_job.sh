@@ -34,6 +34,7 @@ if [version["modules"][key]["commit"] for key in ("profsur", "yash224")] != sys.
 PY
   checkout_yash
   restore_database VALUATION_OBJECT valuation "$work/valuation.db"
+  restore_review_supplement
 }
 
 restore_database() {
@@ -55,9 +56,19 @@ verify_browser() {
     --cmie-db "$work/cmie.db" --valuation-db "$work/valuation.db" --yash-source "$work/yash"
 }
 
+restore_review_supplement() {
+  local object sha
+  object="$(python -c 'import json, sys; print(json.load(open(sys.argv[1]))["REVIEW_SUPPLEMENT_OBJECT"])' "$inputs/storage-generations.json")"
+  sha="$(python -c 'import json, sys; print(json.load(open(sys.argv[1]))["bundle"]["release_inputs"]["reviewed_evidence"]["supplement_sha256"])' "$inputs/version.json")"
+  [[ "$object" =~ ^gs://.+#[0-9]+$ && "$sha" =~ ^[0-9a-f]{64}$ ]]
+  gcloud storage cp "$object" "$work/review-supplement.json"
+  printf '%s  %s\n' "$sha" "$work/review-supplement.json" | sha256sum -c -
+}
+
 verify_filings() {
   local url="$1" output="$2"
   shift 2
   python scripts/verify_integrated_filings.py --url "$url" --version "$inputs/version.json" \
-    --yash-source "$work/yash" --valuation-db "$work/valuation.db" --output "$output" --verify-exports "$@"
+    --yash-source "$work/yash" --valuation-db "$work/valuation.db" --review-supplement "$work/review-supplement.json" \
+    --output "$output" --verify-exports "$@"
 }

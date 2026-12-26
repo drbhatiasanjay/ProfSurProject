@@ -51,6 +51,10 @@ jobs:
       VALUATION_SHA256: ${{ vars.VALUATION_SHA256 }}
       RELEASE_EVIDENCE_OBJECT: ${{ vars.BII_RELEASE_EVIDENCE_OBJECT_GENERATION }}
       RELEASE_EVIDENCE_SHA256: ${{ vars.BII_RELEASE_EVIDENCE_SHA256 }}
+      REVIEW_SUPPLEMENT_OBJECT: ${{ vars.PREIPO_REVIEW_SUPPLEMENT_OBJECT_GENERATION }}
+      REVIEW_SUPPLEMENT_SHA256: ${{ vars.PREIPO_REVIEW_SUPPLEMENT_SHA256 }}
+      REVIEW_PROVENANCE_OBJECT: ${{ vars.PREIPO_REVIEW_PROVENANCE_OBJECT_GENERATION }}
+      REVIEW_PROVENANCE_SHA256: ${{ vars.PREIPO_REVIEW_PROVENANCE_SHA256 }}
       SHARED_UI_PATH: ${{ vars.SHARED_UI_PATH }}
       SHARED_UI_SHA256: ${{ vars.SHARED_UI_SHA256 }}
       BASE_IMAGE: ${{ vars.UNIFIED_BASE_IMAGE }}
@@ -80,9 +84,13 @@ jobs:
           [[ "$CMIE_OBJECT" =~ ^gs://.+#[0-9]+$ && "$VALUATION_OBJECT" =~ ^gs://.+#[0-9]+$ ]]
           [[ "$RELEASE_EVIDENCE_OBJECT" =~ ^gs://.+#[0-9]+$ ]]
           [[ "$RELEASE_EVIDENCE_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$REVIEW_SUPPLEMENT_OBJECT" =~ ^gs://.+#[0-9]+$ && "$REVIEW_PROVENANCE_OBJECT" =~ ^gs://.+#[0-9]+$ ]]
+          [[ "$REVIEW_SUPPLEMENT_SHA256" =~ ^[0-9a-f]{64}$ && "$REVIEW_PROVENANCE_SHA256" =~ ^[0-9a-f]{64}$ ]]
           gcloud storage cp "$CMIE_OBJECT" "$work/cmie.db"
           gcloud storage cp "$VALUATION_OBJECT" "$work/valuation.db"
           gcloud storage cp "$RELEASE_EVIDENCE_OBJECT" "$work/publication-evidence.json"
+          gcloud storage cp "$REVIEW_SUPPLEMENT_OBJECT" "$work/review-supplement.json"
+          gcloud storage cp "$REVIEW_PROVENANCE_OBJECT" "$work/review-provenance.json"
           printf "%s  %s\n" "$RELEASE_EVIDENCE_SHA256" "$work/publication-evidence.json" | sha256sum -c -
           python "$work/yash/scripts/check_bii_publication_evidence.py" \
             --evidence "$work/publication-evidence.json" --database "$work/valuation.db" \
@@ -93,9 +101,11 @@ jobs:
             --profsur-candidate "$work/profsur-build" --yash-candidate "$work/yash-build" --stage-dir "$work/stage" \
             --cmie-db "$work/cmie.db" --cmie-db-sha256 "$CMIE_SHA256" \
             --yash-valuation-db "$work/valuation.db" --valuation-db-sha256 "$VALUATION_SHA256" \
+            --review-supplement "$work/review-supplement.json" --review-supplement-sha256 "$REVIEW_SUPPLEMENT_SHA256" \
+            --review-provenance "$work/review-provenance.json" --review-provenance-sha256 "$REVIEW_PROVENANCE_SHA256" \
             --shared-ui-source "$SHARED_UI_PATH" --shared-ui-sha256 "$SHARED_UI_SHA256" --base-image "$BASE_IMAGE"
           cp "$work/stage/version.json" "$proof/version.json"
-          python -c 'import json, os; print(json.dumps({k: os.environ[k] for k in ("CMIE_OBJECT", "VALUATION_OBJECT", "RELEASE_EVIDENCE_OBJECT", "RELEASE_EVIDENCE_SHA256")}, indent=2))' \
+          python -c 'import json, os; print(json.dumps({k: os.environ[k] for k in ("CMIE_OBJECT", "VALUATION_OBJECT", "RELEASE_EVIDENCE_OBJECT", "RELEASE_EVIDENCE_SHA256", "REVIEW_SUPPLEMENT_OBJECT", "REVIEW_SUPPLEMENT_SHA256", "REVIEW_PROVENANCE_OBJECT", "REVIEW_PROVENANCE_SHA256")}, indent=2))' \
             > "$proof/storage-generations.json"
           tag="$IMAGE_REPOSITORY:run-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           export DOCKER_CONFIG="$work/docker-config"
@@ -396,6 +406,7 @@ jobs:
           python -m scripts.rollout_unified_release --promote --full-cloud-checks --project "$PROJECT_ID" --region "$REGION" \
             --profile "$PROFILE" --runtime-service-account "$RUNTIME_SERVICE_ACCOUNT" --canary-receipt "$PROMOTION_PROOF/canary.json" \
             --public-yash-source "$work/yash" --public-valuation-db "$work/valuation.db" \
+            --review-supplement "$work/review-supplement.json" \
             --image "$image" --version "$inputs/version.json" --receipt "$PROMOTION_PROOF/promotion.json"
       - name: Write the promotion handoff
         if: always()

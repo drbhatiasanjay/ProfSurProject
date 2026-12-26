@@ -16,6 +16,7 @@ def main() -> None:
     parser.add_argument("--version", type=Path, required=True)
     parser.add_argument("--yash-source", type=Path, required=True)
     parser.add_argument("--valuation-db", type=Path, required=True)
+    parser.add_argument("--review-supplement", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--runtime-env", type=Path)
     parser.add_argument("--verify-exports", action="store_true")
@@ -29,7 +30,7 @@ def main() -> None:
         parser.error("Invalid port")
     if args.startup_timeout_seconds <= 0:
         parser.error("The startup timeout must be positive")
-    for path in (args.version, args.valuation_db, args.runtime_env):
+    for path in (args.version, args.valuation_db, args.review_supplement, args.runtime_env):
         if path and not path.is_file():
             parser.error(f"Required input is not a file: {path}")
 
@@ -62,6 +63,8 @@ def main() -> None:
                    "--output", str(args.output)]
         if args.verify_exports:
             command.append("--verify-exports")
+        if args.review_supplement:
+            command.extend(("--review-supplement", str(args.review_supplement)))
         subprocess.run(command, check=True, timeout=1200)
         verified = True
         print(f"Verified integrated preview: {base}/")

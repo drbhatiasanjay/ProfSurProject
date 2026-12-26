@@ -101,10 +101,18 @@ def export_identity(kind, content, digest, *, diagnostic=False):
 
 def export_refusal(kind, payload):
     detail = payload.get("detail")
-    if not isinstance(detail, dict) or detail.get("code") != "EXPORT_EVIDENCE_UNAVAILABLE":
+    if not isinstance(detail, dict):
+        return None, False
+    code = detail.get("code")
+    if code == "EXPORT_INTEGRITY_BLOCKED":
+        if detail.get("export_mode") != "STATUTORY" or not detail.get("blockers"):
+            return None, False
+    elif code != "EXPORT_EVIDENCE_UNAVAILABLE":
         return None, False
     reason = detail.get("message") or detail.get("reason")
-    diagnostic = kind == "excel" and detail.get("evidence_status") in DIAGNOSTIC_EVIDENCE_GAPS
+    diagnostic = code == "EXPORT_INTEGRITY_BLOCKED" or (
+        kind == "excel" and detail.get("evidence_status") in DIAGNOSTIC_EVIDENCE_GAPS
+    )
     return reason if isinstance(reason, str) and reason.strip() else None, diagnostic
 
 
@@ -240,6 +248,19 @@ async def main(args):
     expected_db = preview["valuation_db_sha256"] if preview else release["databases"]["valuation"]["sha256"]
     expected_index = preview["preipo_index_sha256"] if preview else release["frontends"]["preipo"]["index_sha256"]
     assert file_sha256(args.valuation_db) == expected_db, "Unexpected valuation snapshot"
+    review_pins = (release or {}).get("reviewed_evidence")
+    reviewed_rows = {}
+    if review_pins or args.review_supplement:
+        if not review_pins or not args.review_supplement:
+            raise ValueError("The reviewed supplement and its release pin are both required")
+        raw = args.review_supplement.read_bytes()
+        if sha256(raw).hexdigest() != review_pins["supplement_sha256"]:
+            raise ValueError("Unexpected reviewed supplement SHA-256")
+        supplement = json.loads(raw)
+        if supplement["snapshot_sha256"] != expected_db:
+            raise ValueError("Reviewed supplement targets another valuation snapshot")
+        for row in supplement["rows"]:
+            reviewed_rows.setdefault((row["issuer"], row["filing_sha256"]), []).append(row)
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / "screens").mkdir(exist_ok=True)
     print(f"Found {len(FILINGS)} filings and {len(VIEWS)} view paths", flush=True)
@@ -303,6 +324,15 @@ async def main(args):
         lock = asyncio.Semaphore(args.workers)
 
         async def filing_api(issuer, digest):
+            if review_pins:
+                response = await context.request.get(
+                    BASE + f"/api/v1/pre-ipo/{issuer}/reviewed-calculations",
+                    params={"document_sha256": digest}, timeout=30000,
+                )
+                rows = reviewed_rows.get((issuer, digest), [])
+                correct = response.ok and await response.json() == rows
+                probes.append({"issuer": issuer, "hash": digest, "api": "reviewed-calculations",
+                               "integrated": response.status, "correct_filing": correct, "expected_rows": len(rows)})
             api_checks = ("filing-workpapers", "peer-comps")
             if digest not in invit_filings:
                 api_checks = ("bii-scorecard", *api_checks)
@@ -347,22 +377,29 @@ async def main(args):
                         except Exception as error:
                             result.update(result="failed", error_type=type(error).__name__)
                     elif response.status == 422:
-                        reason, diagnostic = export_refusal(kind, await response.json())
-                        result.update(result="evidence_refusal" if reason else "failed", reason=reason)
-                        if diagnostic and reason:
+                        refusal = await response.json()
+                        reason, diagnostic = export_refusal(kind, refusal)
+                        detail = refusal.get("detail")
+                        code = detail.get("code") if isinstance(detail, dict) else None
+                        if code == "EXPORT_INTEGRITY_BLOCKED" and (
+                            detail.get("issuer") != issuer or detail.get("filing_sha256") != digest
+                        ):
+                            reason = None
+                        result.update(result="evidence_refusal" if reason else "failed", reason=reason, code=code)
+                        if diagnostic and reason and digest not in invit_filings:
                             draft = await context.request.get(
-                                BASE + "/api/v1/export/excel",
-                                params={"symbol": issuer, "snapshot_hash": digest, "mode": "diagnostic"},
+                                BASE + f"/api/v1/export/{kind}",
+                                params={"symbol": issuer, key: digest, "mode": "diagnostic"},
                                 timeout=30000,
                             )
                             try:
                                 valid = (
                                     draft.ok and draft.headers.get("x-export-mode") == "DIAGNOSTIC_DRAFT"
-                                    and export_identity("excel", await draft.body(), digest, diagnostic=True)
+                                    and export_identity(kind, await draft.body(), digest, diagnostic=True)
                                 )
                             except (BadZipFile, ValueError, OSError):
                                 valid = False
-                            exports.append({"issuer": issuer, "hash": digest, "format": "excel-diagnostic",
+                            exports.append({"issuer": issuer, "hash": digest, "format": f"{kind}-diagnostic",
                                             "http": draft.status, "result": "verified" if valid else "failed"})
                     else:
                         result.update(result="failed")
@@ -558,6 +595,7 @@ def cli():
     parser.add_argument("--version", type=Path, required=True)
     parser.add_argument("--yash-source", type=Path, required=True)
     parser.add_argument("--valuation-db", type=Path, required=True)
+    parser.add_argument("--review-supplement", type=Path, help="Pinned supplement for verifying the signed-in calculation API")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--direct-api", help="Optional trusted local API for response comparison")
     parser.add_argument("--issuer", help="Limit to one issuer for a diagnostic rerun")

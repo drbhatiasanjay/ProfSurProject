@@ -1,10 +1,11 @@
 from io import BytesIO
+import json
 import sqlite3
 from zipfile import ZipFile
 
 import pytest
 
-from scripts.deploy_unified_gcp import stage_bundle, sync_yash_to_candidate
+from scripts.deploy_unified_gcp import stage_bundle, stage_review_evidence, sync_yash_to_candidate
 from scripts.unified_release_checks import database_identity, file_sha256
 from scripts.verify_integrated_filings import export_identity, export_refusal, invit_screen_heading
 
@@ -34,9 +35,14 @@ def test_yash_sync_keeps_reviewed_frontend_and_models(tmp_path):
         (source / "frontend" / name).touch()
     (source / "models").mkdir()
     (source / "models/owned.py").touch()
+    (source / "scripts").mkdir()
+    (source / "scripts/preipo_reporting.py").write_text("REPORT_VERSION = 1", encoding="utf-8")
     sync_yash_to_candidate(source, candidate)
     assert (candidate / ticker.relative_to(source)).read_bytes() == ticker.read_bytes()
     assert [path.name for path in (candidate / "models").iterdir()] == ["owned.py"]
+    assert (candidate / "scripts/preipo_reporting.py").read_bytes() == (
+        source / "scripts/preipo_reporting.py"
+    ).read_bytes()
 
 
 def test_staging_separates_reviewed_databases_from_application_layers(tmp_path):
@@ -51,11 +57,35 @@ def test_staging_separates_reviewed_databases_from_application_layers(tmp_path):
     valuation.write_bytes(b"approved valuation")
     (yash / "data").mkdir()
     (yash / "data/test_sample.db").touch()
+    (yash / "scripts").mkdir()
+    (yash / "scripts/preipo_reporting.py").touch()
     stage_bundle(stage, profsur, yash, valuation, fast_mode=False)
     assert (stage / "databases/capital_structure.db").read_bytes() == cmie.read_bytes()
     assert (stage / "databases/valuation.db").read_bytes() == valuation.read_bytes()
     assert not list((stage / "yash224_app").rglob("*.db"))
     assert not list((stage / "profsur_app").rglob("*.db"))
+    assert (stage / "yash224_app/scripts/preipo_reporting.py").is_file()
+
+
+def test_review_evidence_pins_bytes_to_snapshot_and_each_other(tmp_path):
+    snapshot = "a" * 64
+    supplement, provenance = tmp_path / "supplement.json", tmp_path / "provenance.json"
+    supplement.write_text(json.dumps({"snapshot_sha256": snapshot, "rows": []}), encoding="utf-8")
+    digest = file_sha256(supplement)
+    provenance.write_text(json.dumps({
+        "snapshot_sha256": snapshot, "supplement_sha256": digest, "decisions": [],
+    }), encoding="utf-8")
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    with pytest.raises(ValueError, match="another valuation snapshot"):
+        stage_review_evidence(stage, supplement, provenance, digest, file_sha256(provenance), "0" * 64)
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        stage_review_evidence(stage, supplement, provenance, "0" * 64, file_sha256(provenance), snapshot)
+    assert stage_review_evidence(stage, supplement, provenance, digest, file_sha256(provenance), snapshot) == {
+        "supplement_sha256": digest, "provenance_sha256": file_sha256(provenance),
+    }
+    assert (stage / "reviewed-evidence/supplement.json").read_bytes() == supplement.read_bytes()
+    assert (stage / "reviewed-evidence/provenance.json").read_bytes() == provenance.read_bytes()
 
 
 def test_database_preflight_reports_orphaned_rows(tmp_path):
@@ -82,3 +112,12 @@ def test_diagnostic_export_contract_requires_watermark_and_the_selected_hash():
                           "evidence_status": "HISTORICAL_PEER_DATA_UNAVAILABLE"}}
     assert export_refusal("excel", refusal) == ("Awaiting evidence", True)
     assert export_refusal("pdf", refusal) == ("Awaiting evidence", False)
+
+
+def test_integrity_refusal_allows_diagnostics_for_supported_formats():
+    detail = {"code": "EXPORT_INTEGRITY_BLOCKED", "export_mode": "STATUTORY",
+              "message": "Insufficient evidence", "blockers": [{"gate": "PROVENANCE"}]}
+    for kind in ("pdf", "pptx", "excel"):
+        assert export_refusal(kind, {"detail": detail}) == ("Insufficient evidence", True)
+    assert export_refusal("pdf", {"detail": {**detail, "blockers": []}}) == (None, False)
+    assert export_refusal("pptx", {"detail": {**detail, "code": "UNEXPECTED"}}) == (None, False)

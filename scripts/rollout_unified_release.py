@@ -167,6 +167,7 @@ def main() -> None:
                         help="Reuse a measured stable baseline. Omit to compare stable and canary before promotion.")
     parser.add_argument("--public-yash-source", type=Path)
     parser.add_argument("--public-valuation-db", type=Path)
+    parser.add_argument("--review-supplement", type=Path)
     args = parser.parse_args()
     if args.promote and args.verify_canary:
         parser.error("Verify the zero-traffic canary before requesting promotion.")
@@ -188,7 +189,15 @@ def main() -> None:
         parser.error("A pinned --auth-dsn-secret version is required for the canary")
     version = json.loads(args.version.read_text(encoding="utf-8"))
     bundle = version["bundle"]
+    review_args = []
     if args.promote or args.verify_canary:
+        pins = bundle["release_inputs"].get("reviewed_evidence")
+        if pins:
+            if not args.review_supplement or not args.review_supplement.is_file() or (
+                file_sha256(args.review_supplement) != pins["supplement_sha256"]
+            ):
+                parser.error("Signed-in verification requires the rehearsed review supplement.")
+            review_args = ["--review-supplement", str(args.review_supplement)]
         expected_db = bundle["release_inputs"]["databases"]["valuation"]["sha256"]
         if file_sha256(args.public_valuation_db) != expected_db:
             parser.error("Signed-in verification requires the rehearsed valuation snapshot.")
@@ -367,7 +376,7 @@ def main() -> None:
                 "--url", canary, "--version", str(args.version),
                 "--yash-source", str(args.public_yash_source),
                 "--valuation-db", str(args.public_valuation_db),
-                "--output", str(args.receipt.parent / "canary-filings"), "--verify-exports",
+                "--output", str(args.receipt.parent / "canary-filings"), "--verify-exports", *review_args,
             ]
             if mode == "smoke":
                 role_command.extend(("--account", "skumar"))
@@ -391,7 +400,7 @@ def main() -> None:
                  "--url", public, "--version", str(args.version),
                  "--yash-source", str(args.public_yash_source),
                  "--valuation-db", str(args.public_valuation_db),
-                 "--output", str(args.receipt.parent / "public-filings"), "--smoke", "--verify-exports"],
+                 "--output", str(args.receipt.parent / "public-filings"), "--smoke", "--verify-exports", *review_args],
                 check=True, timeout=900,
             )
             receipt["public_verification"] = "passed"

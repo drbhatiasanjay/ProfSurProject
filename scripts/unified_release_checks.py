@@ -63,6 +63,7 @@ def release_input_comparison(previous: dict, candidate: dict) -> dict:
             **{name: version["modules"][name]["commit"] for name in ("profsur", "yash224")},
             "shared_ui": bundle["shared_ui_sha256"],
             **{name: inputs["databases"][name]["sha256"] for name in ("valuation", "cmie")},
+            **{f"review_{key}": value for key, value in inputs.get("reviewed_evidence", {}).items()},
             **{key: inputs[key] for key in (
                 "base_image", "startup_sha256", "nginx_sha256", "dockerfile_sha256", "requirements_sha256",
             )},
@@ -82,7 +83,7 @@ def release_input_comparison(previous: dict, candidate: dict) -> dict:
     except (KeyError, TypeError) as exc:
         raise ValueError("Both manifests must contain all release input pins.") from exc
 
-    changed = sorted(key for key in after if before[key] != after[key])
+    changed = sorted(key for key in before.keys() | after.keys() if before.get(key) != after.get(key))
     return {
         "changed_inputs": changed,
         "unchanged_inputs": sorted(after.keys() - set(changed)),

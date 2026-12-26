@@ -106,7 +106,7 @@ def sync_yash_to_candidate(yash_src: Path, cand_dst: Path) -> None:
     print(f"[sync] Synchronizing latest Yash224 code from {yash_src} -> {cand_dst}...", flush=True)
 
     # 1. Sync backend modules
-    for folder in ("api", "models", "backend_engine", "data"):
+    for folder in ("api", "models", "backend_engine", "data", "scripts"):
         src = yash_src / folder
         if src.exists():
             sync_dir(src, cand_dst / folder)
@@ -266,6 +266,38 @@ def build_frontends(
         f2.result()
 
 
+def stage_review_evidence(
+    stage_dir: Path,
+    supplement: Path,
+    provenance: Path,
+    supplement_sha256: str,
+    provenance_sha256: str,
+    valuation_sha256: str,
+) -> dict[str, str]:
+    """Validate the exact input bytes before staging them for the runtime."""
+    pins = {}
+    documents = {}
+    for key, source, digest in (
+        ("supplement", supplement, supplement_sha256),
+        ("provenance", provenance, provenance_sha256),
+    ):
+        raw = source.read_bytes()
+        if sha256(raw).hexdigest() != digest:
+            raise ValueError(f"Reviewed {key} SHA-256 mismatch")
+        document = json.loads(raw)
+        if not isinstance(document, dict) or document.get("snapshot_sha256") != valuation_sha256:
+            raise ValueError(f"Reviewed {key} targets another valuation snapshot")
+        pins[f"{key}_sha256"] = digest
+        documents[key] = (document, raw)
+    if documents["provenance"][0].get("supplement_sha256") != supplement_sha256:
+        raise ValueError("Provenance notes target another review supplement")
+    evidence = stage_dir / "reviewed-evidence"
+    evidence.mkdir(exist_ok=False)
+    for key, (_, raw) in documents.items():
+        (evidence / f"{key}.json").write_bytes(raw)
+    return pins
+
+
 def stage_bundle(
     stage_dir: Path,
     profsur_candidate: Path,
@@ -293,7 +325,7 @@ def stage_bundle(
     for py_file in profsur_candidate.glob("*.py"):
         shutil.copy2(py_file, profsur_app / py_file.name)
 
-    for folder in ("api", "models", "backend_engine", "data"):
+    for folder in ("api", "models", "backend_engine", "data", "scripts"):
         src = yash_candidate / folder
         if src.exists():
             sync_dir(src, yash_app / folder)
@@ -482,7 +514,7 @@ def require_reviewed_yash_source(source: Path, expected_commit: str) -> str:
         dirty = subprocess.check_output(
             [
                 *git, "status", "--porcelain", "--untracked-files=all", "--",
-                "api", "models", "backend_engine", "data", "frontend/src", "frontend/tests",
+                "api", "models", "backend_engine", "data", "scripts", "frontend/src", "frontend/tests",
                 "frontend/vite.config.ts", "frontend/tsconfig.json", "frontend/package.json",
                 "frontend/package-lock.json", "frontend/index.html",
             ],
@@ -502,7 +534,7 @@ def verify_staged_yash_source(
     source: Path, staged_app: Path
 ) -> None:
     """Bind staged Python and SQL to the reviewed checkout, excluding runtime data."""
-    folders = ("api", "models", "backend_engine", "data")
+    folders = ("api", "models", "backend_engine", "data", "scripts")
     tracked = subprocess.check_output(
         ["git", "-C", str(source), "ls-files", "-z", "--", *folders], timeout=15
     )
@@ -569,6 +601,10 @@ def main() -> int:
     parser.add_argument("--cmie-db", type=Path, required=True)
     parser.add_argument("--cmie-db-sha256", required=True)
     parser.add_argument("--valuation-db-sha256", required=True)
+    parser.add_argument("--review-supplement", type=Path, required=True)
+    parser.add_argument("--review-supplement-sha256", required=True)
+    parser.add_argument("--review-provenance", type=Path, required=True)
+    parser.add_argument("--review-provenance-sha256", required=True)
     parser.add_argument("--base-image", required=True)
     parser.add_argument("--shared-ui-sha256", required=True)
     parser.add_argument("--stage-dir", type=Path, default=paths["unified_stage_dir"])
@@ -617,7 +653,8 @@ def main() -> int:
             if directory.exists() and any(directory.iterdir()):
                 raise ValueError(f"Use an empty release directory: {directory}")
             if any(path.resolve().is_relative_to(directory) for path in
-                   (args.cmie_db, args.yash_valuation_db, args.shared_ui_source)):
+                   (args.cmie_db, args.yash_valuation_db, args.shared_ui_source,
+                    args.review_supplement, args.review_provenance)):
                 raise ValueError("Release inputs must sit outside the writable staging directories.")
         if shared_ui_sha256(args.shared_ui_source) != args.shared_ui_sha256.lower():
             raise ValueError("Shared terminal UI does not match the reviewed SHA-256.")
@@ -669,6 +706,11 @@ def main() -> int:
     telemetry["bundle"]["shared_ui_sha256"] = args.shared_ui_sha256.lower()
     telemetry["bundle"]["release_inputs"] = {
         "databases": database_inputs,
+        "reviewed_evidence": stage_review_evidence(
+            args.stage_dir, args.review_supplement, args.review_provenance,
+            args.review_supplement_sha256, args.review_provenance_sha256,
+            database_inputs["valuation"]["sha256"],
+        ),
         "base_image": args.base_image,
         "startup_sha256": file_sha256(repo_root / "config" / "unified-start.sh"),
         "nginx_sha256": file_sha256(repo_root / "config" / "unified.nginx.conf"),
