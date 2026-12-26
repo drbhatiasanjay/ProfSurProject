@@ -366,8 +366,6 @@ def stage_bundle(
         import json
         v_json_str = json.dumps(telemetry_data, indent=2)
         (stage_dir / "version.json").write_text(v_json_str, encoding="utf-8")
-        (profsur_app / "version.json").write_text(v_json_str, encoding="utf-8")
-        (yash_app / "version.json").write_text(v_json_str, encoding="utf-8")
         print(f"  [version] Written version.json ({telemetry_data['bundle']['release_id']}) to staging targets.")
 
     databases = stage_dir / "databases"
@@ -761,6 +759,8 @@ def main() -> int:
         "nginx_sha256": file_sha256(repo_root / "config" / "unified.nginx.conf"),
         "dockerfile_sha256": file_sha256(repo_root / "config" / "unified.Dockerfile"),
         "requirements_sha256": file_sha256(repo_root / "config" / "unified-runtime-requirements.txt"),
+        "base_requirements_sha256": file_sha256(repo_root / "config/unified-base/requirements.lock"),
+        "base_models_sha256": file_sha256(repo_root / "config/unified-base/models.json"),
     }
     comparison = None
     if args.compare_version:
@@ -782,7 +782,6 @@ def main() -> int:
     shutil.copy2(repo_root / "config" / "unified.Dockerfile", args.stage_dir / "Dockerfile")
     shutil.copy2(repo_root / "config" / "unified.nginx.conf", args.stage_dir / "nginx.conf")
     shutil.copy2(repo_root / "config" / "unified-start.sh", args.stage_dir / "start.sh")
-    shutil.copy2(repo_root / "config" / "unified-runtime-requirements.txt", args.stage_dir)
     preflight(project, args.profsur_candidate, args.yash_candidate, args.stage_dir, args.yash_valuation_db, skip_deploy=args.skip_deploy)
     finished("sync_and_preflight_seconds")
     npm = "npm.cmd" if os.name == "nt" else "npm"
