@@ -97,6 +97,35 @@ def sync_profsur_to_candidate(profsur_src: Path, cand_dst: Path) -> None:
     print("  [sync] ProfSurProject synchronization complete.")
 
 
+# The peer review API imports these modules and runs the CMIE export module.
+YASH_PEER_RUNTIME_FILES = (
+    "scripts/cmie_peer_export.py",
+    "scripts/cmie_peer_fields.json",
+    "scripts/fetch_peer_xbrl.py",
+    "scripts/import_prospectus_peer_financials.py",
+    "scripts/peer_public_names.py",
+    "scripts/peer_snapshot_review.py",
+    "scripts/rebuild_peer_snapshot.py",
+)
+
+
+def copy_yash_peer_runtime(source: Path, destination: Path) -> None:
+    for relative in yash_runtime_scripts(source):
+        (destination / "scripts").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source / relative, destination / relative)
+
+
+def yash_runtime_scripts(source: Path) -> tuple[str, ...]:
+    files = ()
+    if (source / "backend_engine/peer_refresh.py").is_file():
+        files += YASH_PEER_RUNTIME_FILES
+    if (source / "api/jarvis.py").is_file():
+        files += ("scripts/preipo_reporting.py", "scripts/ic_memo_pack.py")
+    if (source / "models/reviewed_secured_term_components.py").is_file():
+        files += ("scripts/publish_reviewed_prospectus.py",)
+    return files
+
+
 def sync_yash_to_candidate(yash_src: Path, cand_dst: Path) -> None:
     """Synchronize latest committed code from Yash224 to yash224_candidate."""
     if not yash_src.exists():
@@ -106,10 +135,11 @@ def sync_yash_to_candidate(yash_src: Path, cand_dst: Path) -> None:
     print(f"[sync] Synchronizing latest Yash224 code from {yash_src} -> {cand_dst}...", flush=True)
 
     # 1. Sync backend modules
-    for folder in ("api", "models", "backend_engine", "data", "scripts"):
+    for folder in ("api", "models", "backend_engine", "data"):
         src = yash_src / folder
         if src.exists():
             sync_dir(src, cand_dst / folder)
+    copy_yash_peer_runtime(yash_src, cand_dst)
 
     # 2. Sync frontend src and tests
     yash_fe_src = yash_src / "frontend" / "src"
@@ -325,10 +355,11 @@ def stage_bundle(
     for py_file in profsur_candidate.glob("*.py"):
         shutil.copy2(py_file, profsur_app / py_file.name)
 
-    for folder in ("api", "models", "backend_engine", "data", "scripts"):
+    for folder in ("api", "models", "backend_engine", "data"):
         src = yash_candidate / folder
         if src.exists():
             sync_dir(src, yash_app / folder)
+    copy_yash_peer_runtime(yash_candidate, yash_app)
 
     # Write version.json into stage context for runtime container endpoints
     if telemetry_data:
@@ -516,7 +547,7 @@ def require_reviewed_yash_source(source: Path, expected_commit: str) -> str:
                 *git, "status", "--porcelain", "--untracked-files=all", "--",
                 "api", "models", "backend_engine", "data", "scripts", "frontend/src", "frontend/tests",
                 "frontend/vite.config.ts", "frontend/tsconfig.json", "frontend/package.json",
-                "frontend/package-lock.json", "frontend/index.html",
+                "frontend/package-lock.json", "frontend/index.html", *YASH_PEER_RUNTIME_FILES,
             ],
             text=True,
             timeout=30,
@@ -533,8 +564,8 @@ def require_reviewed_yash_source(source: Path, expected_commit: str) -> str:
 def verify_staged_yash_source(
     source: Path, staged_app: Path
 ) -> None:
-    """Bind staged Python and SQL to the reviewed checkout, excluding runtime data."""
-    folders = ("api", "models", "backend_engine", "data", "scripts")
+    """Bind staged code and required runtime scripts to the reviewed checkout."""
+    folders = ("api", "models", "backend_engine", "data")
     tracked = subprocess.check_output(
         ["git", "-C", str(source), "ls-files", "-z", "--", *folders], timeout=15
     )
@@ -542,6 +573,15 @@ def verify_staged_yash_source(
         Path(os.fsdecode(name)) for name in tracked.split(b"\0")
         if Path(os.fsdecode(name)).suffix in {".py", ".sql"}
     }
+    if runtime := yash_runtime_scripts(source):
+        runtime_files = {Path(name) for name in runtime}
+        tracked_runtime = subprocess.check_output(
+            ["git", "-C", str(source), "ls-files", "-z", "--", *runtime],
+            timeout=15,
+        )
+        if {Path(os.fsdecode(name)) for name in tracked_runtime.split(b"\0") if name} != runtime_files:
+            raise RuntimeError("Reviewed Yash224 checkout is missing required runtime scripts.")
+        expected.update(runtime_files)
     inputs = {path: source / path for path in expected}
     actual = {
         path.relative_to(staged_app)
@@ -549,12 +589,17 @@ def verify_staged_yash_source(
         for path in (staged_app / folder).rglob("*")
         if path.suffix in {".py", ".sql"} and path.is_file()
     }
+    actual.update(
+        path.relative_to(staged_app)
+        for path in (staged_app / "scripts").rglob("*")
+        if path.is_file()
+    )
     for path, origin in sorted(inputs.items()):
         if path not in actual or not filecmp.cmp(origin, staged_app / path, shallow=False):
             raise RuntimeError(f"Staged Yash224 {path.as_posix()} differs from the reviewed source.")
     if extra := actual - inputs.keys():
         names = ", ".join(path.as_posix() for path in sorted(extra))
-        raise RuntimeError(f"Unexpected Yash224 Python or SQL in stage: {names}")
+        raise RuntimeError(f"Unexpected Yash224 runtime files in stage: {names}")
 
 
 def verify_staged_frontend(dist: Path, staged: Path) -> None:
