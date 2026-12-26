@@ -10,6 +10,19 @@ from scripts.unified_release_checks import database_identity, file_sha256
 from scripts.verify_integrated_filings import export_identity, export_refusal, invit_screen_heading
 
 
+@pytest.mark.parametrize("kind", ["excel", "pdf", "pptx"])
+def test_export_integrity_refusal_requires_diagnostic_recheck(kind):
+    detail = {
+        "code": "EXPORT_INTEGRITY_BLOCKED",
+        "status": "NOT_CALCULATED",
+        "export_mode": "STATUTORY",
+        "message": "Missing verified offer inputs.",
+        "blockers": [{"gate": "gate2OfferSplit", "reason": "MISSING_OFFER_OPERAND"}],
+    }
+    assert export_refusal(kind, {"detail": detail}) == (detail["message"], True)
+    assert export_refusal(kind, {"detail": {**detail, "blockers": []}}) == (None, False)
+
+
 @pytest.mark.parametrize(
     ("view", "heading"),
     [

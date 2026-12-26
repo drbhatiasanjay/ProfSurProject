@@ -1,0 +1,37 @@
+name: Unified dependency image
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'config/unified-base/**'
+      - 'config/unified-runtime-requirements.txt'
+      - 'config/unified.Dockerfile'
+      - 'requirements.txt'
+      - 'scripts/build_unified_base.py'
+      - '.github/workflows/unified-base.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: unified-base-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and verify the base on Linux amd64
+        run: python scripts/build_unified_base.py --output "$RUNNER_TEMP/unified-base-proof"
+      - name: Retain build timings and offline smoke output
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unified-base-proof
+          path: ${{ runner.temp }}/unified-base-proof
+          if-no-files-found: error

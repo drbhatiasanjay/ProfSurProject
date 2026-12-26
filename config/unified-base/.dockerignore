@@ -1,0 +1,7 @@
+*
+!Dockerfile
+!build-requirements.lock
+!requirements.lock
+!models.json
+!fetch_models.py
+!smoke.py

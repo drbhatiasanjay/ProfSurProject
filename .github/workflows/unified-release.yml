@@ -86,11 +86,19 @@ jobs:
           [[ "$RELEASE_EVIDENCE_SHA256" =~ ^[0-9a-f]{64}$ ]]
           [[ "$REVIEW_SUPPLEMENT_OBJECT" =~ ^gs://.+#[0-9]+$ && "$REVIEW_PROVENANCE_OBJECT" =~ ^gs://.+#[0-9]+$ ]]
           [[ "$REVIEW_SUPPLEMENT_SHA256" =~ ^[0-9a-f]{64}$ && "$REVIEW_PROVENANCE_SHA256" =~ ^[0-9a-f]{64}$ ]]
-          gcloud storage cp "$CMIE_OBJECT" "$work/cmie.db"
-          gcloud storage cp "$VALUATION_OBJECT" "$work/valuation.db"
-          gcloud storage cp "$RELEASE_EVIDENCE_OBJECT" "$work/publication-evidence.json"
-          gcloud storage cp "$REVIEW_SUPPLEMENT_OBJECT" "$work/review-supplement.json"
-          gcloud storage cp "$REVIEW_PROVENANCE_OBJECT" "$work/review-provenance.json"
+          fetch_start=$SECONDS
+          pids=()
+          gcloud storage cp "$CMIE_OBJECT" "$work/cmie.db" & pids+=("$!")
+          gcloud storage cp "$VALUATION_OBJECT" "$work/valuation.db" & pids+=("$!")
+          gcloud storage cp "$RELEASE_EVIDENCE_OBJECT" "$work/publication-evidence.json" & pids+=("$!")
+          gcloud storage cp "$REVIEW_SUPPLEMENT_OBJECT" "$work/review-supplement.json" & pids+=("$!")
+          gcloud storage cp "$REVIEW_PROVENANCE_OBJECT" "$work/review-provenance.json" & pids+=("$!")
+          fetch_status=0
+          for pid in "${pids[@]}"; do
+            wait "$pid" || fetch_status=1
+          done
+          [[ "$fetch_status" == 0 ]]
+          fetch_seconds=$((SECONDS - fetch_start))
           printf "%s  %s\n" "$RELEASE_EVIDENCE_SHA256" "$work/publication-evidence.json" | sha256sum -c -
           python "$work/yash/scripts/check_bii_publication_evidence.py" \
             --evidence "$work/publication-evidence.json" --database "$work/valuation.db" \
@@ -105,15 +113,26 @@ jobs:
             --review-provenance "$work/review-provenance.json" --review-provenance-sha256 "$REVIEW_PROVENANCE_SHA256" \
             --shared-ui-source "$SHARED_UI_PATH" --shared-ui-sha256 "$SHARED_UI_SHA256" --base-image "$BASE_IMAGE"
           cp "$work/stage/version.json" "$proof/version.json"
+          cp "$work/stage.local-stage.json" "$proof/stage-timings.json"
           python -c 'import json, os; print(json.dumps({k: os.environ[k] for k in ("CMIE_OBJECT", "VALUATION_OBJECT", "RELEASE_EVIDENCE_OBJECT", "RELEASE_EVIDENCE_SHA256", "REVIEW_SUPPLEMENT_OBJECT", "REVIEW_SUPPLEMENT_SHA256", "REVIEW_PROVENANCE_OBJECT", "REVIEW_PROVENANCE_SHA256")}, indent=2))' \
             > "$proof/storage-generations.json"
           tag="$IMAGE_REPOSITORY:run-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           export DOCKER_CONFIG="$work/docker-config"
           mkdir -p "$DOCKER_CONFIG"
           gcloud auth configure-docker "${IMAGE_REPOSITORY%%/*}" --quiet
-          docker build --pull --platform linux/amd64 --build-arg "BASE_IMAGE=$BASE_IMAGE" -t "$tag" "$work/stage"
+          build_start=$SECONDS
+          lock_sha="$(sha256sum config/unified-base/requirements.lock | cut -d ' ' -f 1)"
+          models_sha="$(sha256sum config/unified-base/models.json | cut -d ' ' -f 1)"
+          docker build --pull --platform linux/amd64 --network none --progress plain \
+            --build-arg "BASE_IMAGE=$BASE_IMAGE" --build-arg "UNIFIED_LOCK_SHA256=$lock_sha" \
+            --build-arg "UNIFIED_MODELS_SHA256=$models_sha" -t "$tag" "$work/stage" \
+            |& tee "$proof/docker-build.log"
+          build_seconds=$((SECONDS - build_start))
           assert_master_heads
+          push_start=$SECONDS
           docker push "$tag"
+          printf '{"fetch_seconds":%d,"build_seconds":%d,"push_seconds":%d}\n' \
+            "$fetch_seconds" "$build_seconds" "$((SECONDS - push_start))" > "$proof/build-timings.json"
           image="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$tag" | awk -v prefix="$IMAGE_REPOSITORY@" 'index($0,prefix)==1')"
           [[ "$image" =~ @sha256:[0-9a-f]{64}$ ]]
           printf '%s\n' "$image" > "$proof/image.txt"
