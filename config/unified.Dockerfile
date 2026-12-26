@@ -30,6 +30,7 @@ COPY yash224_app /app/yash224_app
 COPY --link databases/capital_structure.db /app/profsur_app/capital_structure.db
 COPY --link databases/valuation.db /app/yash224_app/data/valuation.db
 COPY version.json /app/version.json
+COPY --chmod=0444 reviewed-evidence/ /app/reviewed-evidence/
 COPY www /var/www
 COPY nginx.conf /etc/nginx/sites-enabled/default
 COPY start.sh /app/start.sh

@@ -110,11 +110,20 @@ YASH_PEER_RUNTIME_FILES = (
 
 
 def copy_yash_peer_runtime(source: Path, destination: Path) -> None:
-    if not (source / "backend_engine/peer_refresh.py").is_file():
-        return
-    (destination / "scripts").mkdir(parents=True, exist_ok=True)
-    for relative in YASH_PEER_RUNTIME_FILES:
+    for relative in yash_runtime_scripts(source):
+        (destination / "scripts").mkdir(parents=True, exist_ok=True)
         shutil.copy2(source / relative, destination / relative)
+
+
+def yash_runtime_scripts(source: Path) -> tuple[str, ...]:
+    files = ()
+    if (source / "backend_engine/peer_refresh.py").is_file():
+        files += YASH_PEER_RUNTIME_FILES
+    if (source / "api/jarvis.py").is_file():
+        files += ("scripts/preipo_reporting.py", "scripts/ic_memo_pack.py")
+    if (source / "models/reviewed_secured_term_components.py").is_file():
+        files += ("scripts/publish_reviewed_prospectus.py",)
+    return files
 
 
 def sync_yash_to_candidate(yash_src: Path, cand_dst: Path) -> None:
@@ -285,6 +294,38 @@ def build_frontends(
         f2 = executor.submit(build_yash)
         f1.result()
         f2.result()
+
+
+def stage_review_evidence(
+    stage_dir: Path,
+    supplement: Path,
+    provenance: Path,
+    supplement_sha256: str,
+    provenance_sha256: str,
+    valuation_sha256: str,
+) -> dict[str, str]:
+    """Validate the exact input bytes before staging them for the runtime."""
+    pins = {}
+    documents = {}
+    for key, source, digest in (
+        ("supplement", supplement, supplement_sha256),
+        ("provenance", provenance, provenance_sha256),
+    ):
+        raw = source.read_bytes()
+        if sha256(raw).hexdigest() != digest:
+            raise ValueError(f"Reviewed {key} SHA-256 mismatch")
+        document = json.loads(raw)
+        if not isinstance(document, dict) or document.get("snapshot_sha256") != valuation_sha256:
+            raise ValueError(f"Reviewed {key} targets another valuation snapshot")
+        pins[f"{key}_sha256"] = digest
+        documents[key] = (document, raw)
+    if documents["provenance"][0].get("supplement_sha256") != supplement_sha256:
+        raise ValueError("Provenance notes target another review supplement")
+    evidence = stage_dir / "reviewed-evidence"
+    evidence.mkdir(exist_ok=False)
+    for key, (_, raw) in documents.items():
+        (evidence / f"{key}.json").write_bytes(raw)
+    return pins
 
 
 def stage_bundle(
@@ -504,7 +545,7 @@ def require_reviewed_yash_source(source: Path, expected_commit: str) -> str:
         dirty = subprocess.check_output(
             [
                 *git, "status", "--porcelain", "--untracked-files=all", "--",
-                "api", "models", "backend_engine", "data", "frontend/src", "frontend/tests",
+                "api", "models", "backend_engine", "data", "scripts", "frontend/src", "frontend/tests",
                 "frontend/vite.config.ts", "frontend/tsconfig.json", "frontend/package.json",
                 "frontend/package-lock.json", "frontend/index.html", *YASH_PEER_RUNTIME_FILES,
             ],
@@ -523,7 +564,7 @@ def require_reviewed_yash_source(source: Path, expected_commit: str) -> str:
 def verify_staged_yash_source(
     source: Path, staged_app: Path
 ) -> None:
-    """Bind staged runtime code and the peer field map to the reviewed checkout."""
+    """Bind staged code and required runtime scripts to the reviewed checkout."""
     folders = ("api", "models", "backend_engine", "data")
     tracked = subprocess.check_output(
         ["git", "-C", str(source), "ls-files", "-z", "--", *folders], timeout=15
@@ -532,14 +573,14 @@ def verify_staged_yash_source(
         Path(os.fsdecode(name)) for name in tracked.split(b"\0")
         if Path(os.fsdecode(name)).suffix in {".py", ".sql"}
     }
-    if Path("backend_engine/peer_refresh.py") in expected:
-        runtime_files = {Path(name) for name in YASH_PEER_RUNTIME_FILES}
+    if runtime := yash_runtime_scripts(source):
+        runtime_files = {Path(name) for name in runtime}
         tracked_runtime = subprocess.check_output(
-            ["git", "-C", str(source), "ls-files", "-z", "--", *YASH_PEER_RUNTIME_FILES],
+            ["git", "-C", str(source), "ls-files", "-z", "--", *runtime],
             timeout=15,
         )
         if {Path(os.fsdecode(name)) for name in tracked_runtime.split(b"\0") if name} != runtime_files:
-            raise RuntimeError("Reviewed Yash224 checkout is missing peer runtime files.")
+            raise RuntimeError("Reviewed Yash224 checkout is missing required runtime scripts.")
         expected.update(runtime_files)
     inputs = {path: source / path for path in expected}
     actual = {
@@ -558,7 +599,7 @@ def verify_staged_yash_source(
             raise RuntimeError(f"Staged Yash224 {path.as_posix()} differs from the reviewed source.")
     if extra := actual - inputs.keys():
         names = ", ".join(path.as_posix() for path in sorted(extra))
-        raise RuntimeError(f"Unexpected Yash224 Python or SQL in stage: {names}")
+        raise RuntimeError(f"Unexpected Yash224 runtime files in stage: {names}")
 
 
 def verify_staged_frontend(dist: Path, staged: Path) -> None:
@@ -605,6 +646,10 @@ def main() -> int:
     parser.add_argument("--cmie-db", type=Path, required=True)
     parser.add_argument("--cmie-db-sha256", required=True)
     parser.add_argument("--valuation-db-sha256", required=True)
+    parser.add_argument("--review-supplement", type=Path, required=True)
+    parser.add_argument("--review-supplement-sha256", required=True)
+    parser.add_argument("--review-provenance", type=Path, required=True)
+    parser.add_argument("--review-provenance-sha256", required=True)
     parser.add_argument("--base-image", required=True)
     parser.add_argument("--shared-ui-sha256", required=True)
     parser.add_argument("--stage-dir", type=Path, default=paths["unified_stage_dir"])
@@ -653,7 +698,8 @@ def main() -> int:
             if directory.exists() and any(directory.iterdir()):
                 raise ValueError(f"Use an empty release directory: {directory}")
             if any(path.resolve().is_relative_to(directory) for path in
-                   (args.cmie_db, args.yash_valuation_db, args.shared_ui_source)):
+                   (args.cmie_db, args.yash_valuation_db, args.shared_ui_source,
+                    args.review_supplement, args.review_provenance)):
                 raise ValueError("Release inputs must sit outside the writable staging directories.")
         if shared_ui_sha256(args.shared_ui_source) != args.shared_ui_sha256.lower():
             raise ValueError("Shared terminal UI does not match the reviewed SHA-256.")
@@ -705,6 +751,11 @@ def main() -> int:
     telemetry["bundle"]["shared_ui_sha256"] = args.shared_ui_sha256.lower()
     telemetry["bundle"]["release_inputs"] = {
         "databases": database_inputs,
+        "reviewed_evidence": stage_review_evidence(
+            args.stage_dir, args.review_supplement, args.review_provenance,
+            args.review_supplement_sha256, args.review_provenance_sha256,
+            database_inputs["valuation"]["sha256"],
+        ),
         "base_image": args.base_image,
         "startup_sha256": file_sha256(repo_root / "config" / "unified-start.sh"),
         "nginx_sha256": file_sha256(repo_root / "config" / "unified.nginx.conf"),

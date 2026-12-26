@@ -4,6 +4,22 @@ set -euo pipefail
 export PROFSUR_CAPITAL_STRUCTURE_DB=/app/profsur_app/capital_structure.db
 export APP_ENV=production
 
+export PREIPO_REVIEW_BATCH_FILE=/app/reviewed-evidence/supplement.json
+PREIPO_REVIEW_BATCH_SHA256="$(python - <<'REVIEW_PINS'
+import hashlib
+import json
+from pathlib import Path
+
+pins = json.loads(Path("/app/version.json").read_text())["bundle"]["release_inputs"]["reviewed_evidence"]
+for key in ("supplement", "provenance"):
+    path = Path("/app/reviewed-evidence") / f"{key}.json"
+    if hashlib.sha256(path.read_bytes()).hexdigest() != pins[f"{key}_sha256"]:
+        raise SystemExit(f"Packaged review {key} SHA-256 mismatch")
+print(pins["supplement_sha256"])
+REVIEW_PINS
+)"
+export PREIPO_REVIEW_BATCH_SHA256
+
 workers=()
 cleanup() {
     trap - EXIT
