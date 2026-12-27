@@ -20,6 +20,10 @@ on:
         description: Request a production rollout after the canary passes
         type: boolean
         default: false
+      prebuilt:
+        description: Verify the protected prebuilt image for a full zero-traffic prototype canary
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -30,7 +34,7 @@ concurrency:
 
 jobs:
   build:
-    name: Build and pin the release image
+    name: Verify and pin the release image
     if: github.ref == 'refs/heads/master'
     runs-on: [self-hosted, linux, unified-release]
     environment: unified-canary
@@ -41,6 +45,16 @@ jobs:
     outputs:
       checkpoint: ${{ steps.checkpoint.outputs.artifact-id }}
     env:
+      PREBUILT: ${{ inputs.prebuilt }}
+      PROFILE: ${{ inputs.profile }}
+      FULL_CLOUD_CHECKS: ${{ inputs.full_cloud_checks }}
+      PROMOTE: ${{ inputs.promote }}
+      PREBUILT_MANIFEST_OBJECT: ${{ vars.UNIFIED_PREBUILT_MANIFEST_OBJECT_GENERATION }}
+      PREBUILT_MANIFEST_SHA256: ${{ vars.UNIFIED_PREBUILT_MANIFEST_SHA256 }}
+      PREBUILT_IMAGE: ${{ vars.UNIFIED_PREBUILT_IMAGE }}
+      PREBUILT_PROFSUR_COMMIT: ${{ vars.UNIFIED_PREBUILT_PROFSUR_COMMIT }}
+      PREBUILT_YASH_COMMIT: ${{ vars.UNIFIED_PREBUILT_YASH_COMMIT }}
+      YASH_VALIDATOR_COMMIT: ${{ vars.UNIFIED_PREBUILT_YASH_VALIDATOR_COMMIT }}
       YASH_COMMIT: ${{ inputs.yash_commit }}
       YASH_REPOSITORY: ${{ vars.YASH_REPOSITORY }}
       YASH_READ_TOKEN: ${{ secrets.YASH_READ_TOKEN }}
@@ -65,6 +79,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: ${{ inputs.prebuilt && '0' || '1' }}
       - name: Authenticate the dedicated release identity
         uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3
         with:
@@ -80,7 +95,17 @@ jobs:
           proof="$RUNNER_TEMP/unified-build-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           mkdir -p "$proof"
           trap 'rm -rf -- "$work"' EXIT
-          checkout_yash
+          validator="$work/yash"
+          if [[ "$PREBUILT" == true ]]; then
+            [[ "$PROFILE" == prototype && "$FULL_CLOUD_CHECKS" == true && "$PROMOTE" == false ]]
+            [[ "$PREBUILT_MANIFEST_OBJECT" =~ ^gs://.+#[0-9]+$ && "$PREBUILT_MANIFEST_SHA256" =~ ^[0-9a-f]{64}$ ]]
+            [[ "$PREBUILT_PROFSUR_COMMIT" =~ ^[0-9a-f]{40}$ && "$YASH_COMMIT" == "$PREBUILT_YASH_COMMIT" ]]
+            git merge-base --is-ancestor "$PREBUILT_PROFSUR_COMMIT" "$GITHUB_SHA"
+            checkout_yash with-validator
+            validator="$work/yash-validator"
+          else
+            checkout_yash
+          fi
           [[ "$CMIE_OBJECT" =~ ^gs://.+#[0-9]+$ && "$VALUATION_OBJECT" =~ ^gs://.+#[0-9]+$ ]]
           [[ "$RELEASE_EVIDENCE_OBJECT" =~ ^gs://.+#[0-9]+$ ]]
           [[ "$RELEASE_EVIDENCE_SHA256" =~ ^[0-9a-f]{64}$ ]]
@@ -100,10 +125,24 @@ jobs:
           [[ "$fetch_status" == 0 ]]
           fetch_seconds=$((SECONDS - fetch_start))
           printf "%s  %s\n" "$RELEASE_EVIDENCE_SHA256" "$work/publication-evidence.json" | sha256sum -c -
-          python "$work/yash/scripts/check_bii_publication_evidence.py" \
+          python "$validator/scripts/check_bii_publication_evidence.py" \
             --evidence "$work/publication-evidence.json" --database "$work/valuation.db" \
             --yash-commit "$YASH_COMMIT" --valuation-sha256 "$VALUATION_SHA256" \
             | tee "$proof/pre-ipo-publication-gate.json"
+          python -c 'import json, os; print(json.dumps({k: os.environ[k] for k in ("CMIE_OBJECT", "VALUATION_OBJECT", "RELEASE_EVIDENCE_OBJECT", "RELEASE_EVIDENCE_SHA256", "REVIEW_SUPPLEMENT_OBJECT", "REVIEW_SUPPLEMENT_SHA256", "REVIEW_PROVENANCE_OBJECT", "REVIEW_PROVENANCE_SHA256")}, indent=2))' \
+            > "$proof/storage-generations.json"
+          configure_release_registry() {
+            export DOCKER_CONFIG="$work/docker-config"
+            mkdir -p "$DOCKER_CONFIG"
+            gcloud auth configure-docker "${IMAGE_REPOSITORY%%/*}" --quiet
+          }
+          if [[ "$PREBUILT" == true ]]; then
+            gcloud storage cp "$PREBUILT_MANIFEST_OBJECT" "$work/prebuilt-manifest.json"
+            configure_release_registry
+            python scripts/verify_prebuilt_release.py intake "$work/prebuilt-manifest.json" "$work" "$proof"
+            assert_master_heads
+            exit 0
+          fi
           python scripts/deploy_unified_gcp.py --full --skip-deploy --project "$PROJECT_ID" --region "$REGION" \
             --profsur-commit "$GITHUB_SHA" --yash-commit "$YASH_COMMIT" --yash-source "$work/yash" \
             --profsur-candidate "$work/profsur-build" --yash-candidate "$work/yash-build" --stage-dir "$work/stage" \
@@ -114,12 +153,8 @@ jobs:
             --shared-ui-source "$SHARED_UI_PATH" --shared-ui-sha256 "$SHARED_UI_SHA256" --base-image "$BASE_IMAGE"
           cp "$work/stage/version.json" "$proof/version.json"
           cp "$work/stage.local-stage.json" "$proof/stage-timings.json"
-          python -c 'import json, os; print(json.dumps({k: os.environ[k] for k in ("CMIE_OBJECT", "VALUATION_OBJECT", "RELEASE_EVIDENCE_OBJECT", "RELEASE_EVIDENCE_SHA256", "REVIEW_SUPPLEMENT_OBJECT", "REVIEW_SUPPLEMENT_SHA256", "REVIEW_PROVENANCE_OBJECT", "REVIEW_PROVENANCE_SHA256")}, indent=2))' \
-            > "$proof/storage-generations.json"
           tag="$IMAGE_REPOSITORY:run-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          export DOCKER_CONFIG="$work/docker-config"
-          mkdir -p "$DOCKER_CONFIG"
-          gcloud auth configure-docker "${IMAGE_REPOSITORY%%/*}" --quiet
+          configure_release_registry
           build_start=$SECONDS
           lock_sha="$(sha256sum config/unified-base/requirements.lock | cut -d ' ' -f 1)"
           models_sha="$(sha256sum config/unified-base/models.json | cut -d ' ' -f 1)"
@@ -154,6 +189,14 @@ jobs:
       id-token: write
     timeout-minutes: 75
     env:
+      PREBUILT: ${{ inputs.prebuilt }}
+      PREBUILT_MANIFEST_OBJECT: ${{ vars.UNIFIED_PREBUILT_MANIFEST_OBJECT_GENERATION }}
+      PREBUILT_MANIFEST_SHA256: ${{ vars.UNIFIED_PREBUILT_MANIFEST_SHA256 }}
+      PREBUILT_IMAGE: ${{ vars.UNIFIED_PREBUILT_IMAGE }}
+      PREBUILT_PROFSUR_COMMIT: ${{ vars.UNIFIED_PREBUILT_PROFSUR_COMMIT }}
+      YASH_VALIDATOR_COMMIT: ${{ vars.UNIFIED_PREBUILT_YASH_VALIDATOR_COMMIT }}
+      RELEASE_EVIDENCE_OBJECT: ${{ vars.BII_RELEASE_EVIDENCE_OBJECT_GENERATION }}
+      RELEASE_EVIDENCE_SHA256: ${{ vars.BII_RELEASE_EVIDENCE_SHA256 }}
       PROFILE: ${{ inputs.profile }}
       YASH_COMMIT: ${{ inputs.yash_commit }}
       YASH_REPOSITORY: ${{ vars.YASH_REPOSITORY }}
@@ -266,6 +309,14 @@ jobs:
     outputs:
       checkpoint: ${{ steps.verified.outputs.artifact-id }}
     env:
+      PREBUILT: ${{ inputs.prebuilt }}
+      PREBUILT_MANIFEST_OBJECT: ${{ vars.UNIFIED_PREBUILT_MANIFEST_OBJECT_GENERATION }}
+      PREBUILT_MANIFEST_SHA256: ${{ vars.UNIFIED_PREBUILT_MANIFEST_SHA256 }}
+      PREBUILT_IMAGE: ${{ vars.UNIFIED_PREBUILT_IMAGE }}
+      PREBUILT_PROFSUR_COMMIT: ${{ vars.UNIFIED_PREBUILT_PROFSUR_COMMIT }}
+      YASH_VALIDATOR_COMMIT: ${{ vars.UNIFIED_PREBUILT_YASH_VALIDATOR_COMMIT }}
+      RELEASE_EVIDENCE_OBJECT: ${{ vars.BII_RELEASE_EVIDENCE_OBJECT_GENERATION }}
+      RELEASE_EVIDENCE_SHA256: ${{ vars.BII_RELEASE_EVIDENCE_SHA256 }}
       PROFILE: ${{ inputs.profile }}
       FULL_CLOUD_CHECKS: ${{ inputs.promote || inputs.full_cloud_checks }}
       YASH_COMMIT: ${{ inputs.yash_commit }}
@@ -358,7 +409,7 @@ jobs:
           if-no-files-found: error
 
   promote:
-    if: inputs.promote
+    if: inputs.promote && !inputs.prebuilt
     needs: [build, canary]
     runs-on: [self-hosted, linux, unified-release]
     environment: unified-production

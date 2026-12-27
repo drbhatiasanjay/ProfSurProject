@@ -2,6 +2,14 @@
 
 The **Integrated release** workflow pairs the current ProfSur master with an explicit full Yash224 master SHA. It stages both apps, checks the reviewed database snapshots, rehearses one image locally, and deploys that image by digest to a tagged Cloud Run revision at zero service traffic. The workflow has a separate production environment for traffic promotion.
 
+## Prebuilt prototype canary
+
+Use the explicit `prebuilt` input for an already-published OCI index. This mode requires `profile=prototype`, `full_cloud_checks=true` and `promote=false`. It uses the same protected master workflow and release environment.
+
+- Set `UNIFIED_PREBUILT_IMAGE` in `unified-canary` to the approved digest in `UNIFIED_IMAGE_REPOSITORY`. Set `UNIFIED_PREBUILT_MANIFEST_OBJECT_GENERATION` and `UNIFIED_PREBUILT_MANIFEST_SHA256` to the exact immutable release-input manifest. The manifest binds the embedded version hash and the four data and evidence object generations.
+- Set `UNIFIED_PREBUILT_PROFSUR_COMMIT` and `UNIFIED_PREBUILT_YASH_COMMIT` to the bundled source SHAs and dispatch with that bundled Yash224 SHA. Set `UNIFIED_PREBUILT_YASH_VALIDATOR_COMMIT` to the reviewed current Yash224 master containing the publication validator. Both bundled commits must be ancestors of their respective current masters. Validate publication against the bundled Yash224 SHA and the exact valuation snapshot. The separate protected publication object and SHA pins remain required.
+- Review the prebuilt checkpoint receipt, including the protected workflow SHA, validator SHA, bundled commits, image digest and passing publication output. The workflow checks the pinned OCI index, verifies the four downloaded and embedded inputs, and rehearses the same image digest before the tagged zero-traffic canary.
+
 ## Configure the release runner
 
 - Use an isolated Linux amd64 runner labelled `unified-release` with Docker, Python and the release test dependencies, Node 24, Playwright Chromium and browser libraries, Git, and an authenticated Google Cloud CLI. Restrict the runner to trusted jobs. Give the canary identity read access to the approved database objects, write access to the release registry, and permission to deploy the canary to the intended service. Scope production traffic mutation to the production environment identity.
