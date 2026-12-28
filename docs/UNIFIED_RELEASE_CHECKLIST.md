@@ -2,6 +2,14 @@
 
 The **Integrated release** workflow pairs the current ProfSur master with an explicit full Yash224 master SHA. It stages both apps, checks the reviewed database snapshots, rehearses one image locally, and deploys that image by digest to a tagged Cloud Run revision at zero service traffic. The workflow has a separate production environment for traffic promotion.
 
+## Read-only review canary
+
+Use `read_only_review=true` for an authenticated evidence review. Use `promote=false` and `prebuilt=false`. The workflow validates the normal source and data pins, rehearses a freshly built image, and requires the same signed-in review check on the eventual zero-traffic tag. Its proof is separate from statutory publication proof and cannot authorize production promotion.
+
+- Reviewers use the Provenance Evidence Ledger, verified PDF links, and diagnostic IDF. The gateway rejects statutory exports and unlisted research API actions for every role. Sign-in and sign-out still manage sessions through the chosen authentication profile.
+- Use the normal integrated environment for admin approvals, ingestion, peer refreshes, or edits. An admin visiting the review tag can inspect evidence and run the same diagnostic downloads as a viewer.
+- The release proof checks the protected routes, registered PDF sources and diagnostic downloads while signed in as a viewer and an admin. It verifies that statutory requests and research mutations are denied at the gateway.
+
 ## Prebuilt prototype canary
 
 Use the explicit `prebuilt` input for an already-published OCI index. This mode requires `profile=prototype`, `full_cloud_checks=true` and `promote=false`. It uses the same protected master workflow and release environment.

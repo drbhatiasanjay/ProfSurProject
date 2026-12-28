@@ -4,6 +4,7 @@ import sys
 from hashlib import sha256
 from io import BytesIO
 from shutil import copy2
+from urllib.error import HTTPError
 
 import pytest
 
@@ -40,6 +41,29 @@ def test_startup_retries_a_connection_reset(tmp_path, monkeypatch):
     assert output.is_file()
     receipt = json.loads(output.with_suffix(".startup.json").read_text(encoding="utf-8"))
     assert receipt["budget_ms"] == 120_000
+
+
+def test_review_probe_requires_forbidden_export(monkeypatch):
+    def forbidden(request, **_kwargs):
+        raise HTTPError(request.full_url, 403, "Review only", {}, BytesIO())
+
+    monkeypatch.setattr(release_checks, "urlopen", forbidden)
+    assert release_checks.probe_route(
+        "http://localhost", "protected_export", lambda actual: None, read_only_review=True,
+    ) >= 0
+    with pytest.raises(release_checks.RouteProbeError, match="expected 401"):
+        release_checks.probe_route("http://localhost", "protected_export", lambda actual: None)
+
+
+def test_read_only_canary_cannot_be_promoted(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", [
+        "rollout", "--project", "fixture", "--region", "fixture", "--image", "fixture",
+        "--version", "version.json", "--receipt", "receipt.json", "--read-only-review", "--promote",
+    ])
+    with pytest.raises(SystemExit) as error:
+        rollout.main()
+    assert error.value.code == 2
+    assert "cannot be promoted" in capsys.readouterr().err
 
 
 def test_approved_database_records_exact_snapshot_and_schema(tmp_path):

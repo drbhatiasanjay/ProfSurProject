@@ -31,5 +31,16 @@ if __name__ == "__main__":
     target = Path(sys.argv[1])
     proof = json.loads(target.read_text(encoding="utf-8"))
     confirm_zero_traffic(proof, json.load(sys.stdin))
-    proof["cloud_browser_verified"] = True
+    if proof.get("read_only_review"):
+        review = json.loads(Path(sys.argv[2]).read_text(encoding="utf-8"))
+        if (
+            review["status"] != "READ_ONLY_REVIEW_VERIFIED"
+            or review["url"] != proof["canary_url"]
+            or {row["role"] for row in review["roles"]} != {"viewer", "admin"}
+            or not all(row["diagnostic_filings"] and row["statutory_and_mutations_blocked"] for row in review["roles"])
+        ):
+            raise ValueError("The signed-in read-only verification is missing or incomplete")
+        proof["read_only_review_verified"] = True
+    else:
+        proof["cloud_browser_verified"] = True
     target.write_text(json.dumps(proof, indent=2) + "\n", encoding="utf-8")

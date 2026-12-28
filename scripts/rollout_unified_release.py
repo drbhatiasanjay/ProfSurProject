@@ -155,6 +155,7 @@ def main() -> None:
     parser.add_argument("--runtime-service-account", help="Least-privilege Cloud Run runtime identity")
     parser.add_argument("--profile", choices=("prototype", "shared"), default="shared")
     parser.add_argument("--full-cloud-checks", action="store_true")
+    parser.add_argument("--read-only-review", action="store_true")
     parser.add_argument("--canary-receipt", type=Path)
     parser.add_argument("--verify-canary", action="store_true",
                         help="Run signed-in checks and record the promotion receipt in this script")
@@ -169,6 +170,8 @@ def main() -> None:
     parser.add_argument("--public-valuation-db", type=Path)
     parser.add_argument("--review-supplement", type=Path)
     args = parser.parse_args()
+    if args.read_only_review and (args.promote or args.verify_canary):
+        parser.error("Read-only review uses the protected zero-traffic workflow and cannot be promoted.")
     if args.promote and args.verify_canary:
         parser.error("Verify the zero-traffic canary before requesting promotion.")
     if args.verify_canary and args.publication_evidence is None:
@@ -229,7 +232,7 @@ def main() -> None:
     if len(prior) != 1 or list(prior.values()) != [100] or revision in prior:
         raise RuntimeError(f"Expected one distinct stable revision at 100%, found {prior}")
     stable = next(iter(prior))
-    policy = f"{args.profile}-v1"
+    policy = f"{args.profile}-review-v1" if args.read_only_review else f"{args.profile}-v1"
     stable_revision = cloud("revisions", "describe", stable, **target)
     stable_policy = stable_revision.get("metadata", {}).get("labels", {}).get("integrated-release-policy")
     mode = cloud_replay_mode(stable_policy, policy, args.full_cloud_checks)
@@ -247,6 +250,7 @@ def main() -> None:
             raise ValueError("Canary receipt does not establish full zero-traffic verification for this rollout.")
     receipt = {
         "image": args.image, "revision": revision, "stable": stable, "policy": policy,
+        "read_only_review": args.read_only_review,
         "cloud_replay": canary_proof["cloud_replay"] if args.promote else mode,
         "observations": [], "status": "pending",
     }
@@ -257,15 +261,16 @@ def main() -> None:
         for item in current["status"]["traffic"]
     )
     if not args.promote and not canary_exists:
+        review_env = f"PROFSUR_REVIEW_ONLY={int(args.read_only_review)}"
         if args.profile == "prototype":
             auth_flags = [
-                "--update-env-vars", "PROFSUR_REQUIRE_SHARED_AUTH=0",
+                "--update-env-vars", f"PROFSUR_REQUIRE_SHARED_AUTH=0,{review_env}",
                 "--remove-secrets", "PROFSUR_AUTH_DSN",
                 "--clear-cloudsql-instances", "--max-instances", "1",
             ]
         else:
             auth_flags = [
-                "--update-env-vars", "PROFSUR_REQUIRE_SHARED_AUTH=1",
+                "--update-env-vars", f"PROFSUR_REQUIRE_SHARED_AUTH=1,{review_env}",
                 "--update-secrets", f"PROFSUR_AUTH_DSN={args.auth_dsn_secret}",
                 "--max-instances", "default",
             ]
@@ -291,8 +296,10 @@ def main() -> None:
     metadata = deployed["metadata"]
     if metadata.get("labels", {}).get("integrated-release-policy") != policy:
         raise RuntimeError("Cloud Run revision release profile differs from the rehearsal")
+    auth_env = {entry["name"]: entry for entry in deployed["spec"]["containers"][0].get("env", [])}
+    if auth_env.get("PROFSUR_REVIEW_ONLY", {}).get("value", "0") != str(int(args.read_only_review)):
+        raise RuntimeError("Cloud Run revision does not enforce the requested review mode")
     if args.profile == "prototype":
-        auth_env = {entry["name"]: entry for entry in deployed["spec"]["containers"][0].get("env", [])}
         annotations = metadata.get("annotations", {})
         if (
             auth_env.get("PROFSUR_REQUIRE_SHARED_AUTH", {}).get("value") != "0"
@@ -311,6 +318,7 @@ def main() -> None:
     receipt["traffic_before"] = prior
     traffic_changed = False
     expected = prior
+    probe_profile = {"read_only_review": True} if args.read_only_review else {}
     try:
         limits = {name: config[2] for name, config in ROUTES.items()}
         if args.baseline:
@@ -349,7 +357,10 @@ def main() -> None:
             )
             window = {"started_at": datetime.now(timezone.utc).isoformat()}
             try:
-                metrics = observe(probe_url, version, samples=40, concurrency=7, duration=seconds, cloud_run=True)
+                metrics = observe(
+                    probe_url, version, samples=40, concurrency=7, duration=seconds,
+                    cloud_run=True, **probe_profile,
+                )
             except RouteProbeError as error:
                 receipt["failed_route"] = error.details
                 raise
