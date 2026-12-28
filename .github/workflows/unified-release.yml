@@ -241,6 +241,7 @@ jobs:
         with:
           artifact-ids: ${{ needs.build.outputs.checkpoint }}
           path: ${{ runner.temp }}/unified-inputs-${{ github.run_id }}-${{ github.run_attempt }}
+          merge-multiple: true
       - name: Run the early authenticated smoke and full local replay
         shell: bash
         run: |
@@ -380,6 +381,7 @@ jobs:
         with:
           artifact-ids: ${{ needs.build.outputs.checkpoint }}
           path: ${{ runner.temp }}/unified-inputs-${{ github.run_id }}-${{ github.run_attempt }}
+          merge-multiple: true
       - name: Deploy the pinned digest and verify it at zero traffic
         shell: bash
         run: |
