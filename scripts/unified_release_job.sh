@@ -2,10 +2,15 @@
 
 assert_master_heads() {
   local yash_auth profsur_auth
+  local yash_master="$YASH_COMMIT"
+  if [[ "${PREBUILT:-false}" == true ]]; then
+    [[ "$YASH_VALIDATOR_COMMIT" =~ ^[0-9a-f]{40}$ ]]
+    yash_master="$YASH_VALIDATOR_COMMIT"
+  fi
   yash_auth="$(printf '%s' "x-access-token:$YASH_READ_TOKEN" | base64 -w0)"
   profsur_auth="$(printf '%s' "x-access-token:$PROFSUR_READ_TOKEN" | base64 -w0)"
   [[ "$(git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $yash_auth" \
-    ls-remote "https://github.com/$YASH_REPOSITORY.git" refs/heads/master | cut -f1)" == "$YASH_COMMIT" ]]
+    ls-remote "https://github.com/$YASH_REPOSITORY.git" refs/heads/master | cut -f1)" == "$yash_master" ]]
   [[ "$(git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $profsur_auth" \
     ls-remote origin refs/heads/master | cut -f1)" == "$GITHUB_SHA" ]]
 }
@@ -17,13 +22,26 @@ checkout_yash() {
   auth="$(printf '%s' "x-access-token:$YASH_READ_TOKEN" | base64 -w0)"
   git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
     clone --branch master --single-branch "https://github.com/$YASH_REPOSITORY.git" "$work/yash"
+  if [[ "${PREBUILT:-false}" == true ]]; then
+    [[ "$(git -C "$work/yash" rev-parse HEAD)" == "$YASH_VALIDATOR_COMMIT" ]]
+    git -C "$work/yash" merge-base --is-ancestor "$YASH_COMMIT" "$YASH_VALIDATOR_COMMIT"
+    if [[ "${1:-}" == with-validator ]]; then
+      git -C "$work/yash" worktree add --detach "$work/yash-validator" "$YASH_VALIDATOR_COMMIT"
+    fi
+    git -C "$work/yash" checkout --detach "$YASH_COMMIT"
+  fi
   [[ "$(git -C "$work/yash" rev-parse HEAD)" == "$YASH_COMMIT" ]]
 }
 
 load_release_inputs() {
   read -r image < "$inputs/image.txt"
   [[ "$image" =~ ^[^@[:space:]]+@sha256:[0-9a-f]{64}$ ]]
-  python - "$inputs/version.json" "$GITHUB_SHA" "$YASH_COMMIT" <<'PY'
+  bundled_profsur="$GITHUB_SHA"
+  if [[ "${PREBUILT:-false}" == true ]]; then
+    python scripts/verify_prebuilt_release.py checkpoint "$inputs"
+    bundled_profsur="$PREBUILT_PROFSUR_COMMIT"
+  fi
+  python - "$inputs/version.json" "$bundled_profsur" "$YASH_COMMIT" <<'PY'
 import json
 import sys
 from pathlib import Path
@@ -52,7 +70,7 @@ restore_database() {
 verify_browser() {
   python scripts/verify_profsur_yash224_browser.py --url "$1" --channel default \
     --storage-state "$2" --output "$3" --verify-gateway-access --verify-registered-scorecards --defer-successful-excel \
-    --expected-profsur-commit "$GITHUB_SHA" --expected-yash-commit "$YASH_COMMIT" \
+    --expected-profsur-commit "$bundled_profsur" --expected-yash-commit "$YASH_COMMIT" \
     --cmie-db "$work/cmie.db" --valuation-db "$work/valuation.db" --yash-source "$work/yash"
 }
 
