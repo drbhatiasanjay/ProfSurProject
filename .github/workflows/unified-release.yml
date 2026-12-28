@@ -278,6 +278,7 @@ jobs:
             -p 127.0.0.1::8080 "$image")"
           local_url="http://$(docker port "$container" 8080/tcp)"
           if [[ "$READ_ONLY_REVIEW" == true ]]; then
+            cp "$inputs/read-only-profile.json" "$proof/"
             python scripts/unified_release_checks.py --url "$local_url" --version "$inputs/version.json" \
               --startup-budget-seconds 120 --output "$proof/local-performance.json" --read-only-review
             verify_review_canary "$local_url" "$proof/read-only-verification.json"

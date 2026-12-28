@@ -66,6 +66,21 @@ def test_read_only_canary_cannot_be_promoted(monkeypatch, capsys):
     assert "cannot be promoted" in capsys.readouterr().err
 
 
+def test_review_handoff_requires_zero_traffic_confirmation(tmp_path):
+    path = tmp_path / "canary.json"
+    receipt = {"canary_url": "https://review.invalid", "read_only_review": True}
+    path.write_text(json.dumps(receipt), encoding="utf-8")
+    (tmp_path / "read-only-verification.json").write_text(
+        json.dumps({"status": "READ_ONLY_REVIEW_VERIFIED"}), encoding="utf-8",
+    )
+    assert handoff(tmp_path)["canary_url"] is None
+    path.write_text(json.dumps({**receipt, "read_only_review_verified": True}), encoding="utf-8")
+    verified = handoff(tmp_path)
+    assert verified["canary_url"] == receipt["canary_url"]
+    assert verified["checks"]["read_only_review"]["status"] == "passed"
+    assert verified["promotion_eligible"] is False
+
+
 def test_approved_database_records_exact_snapshot_and_schema(tmp_path):
     path = tmp_path / "valuation.db"
     with sqlite3.connect(path) as connection:
