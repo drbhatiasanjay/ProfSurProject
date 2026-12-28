@@ -21,7 +21,7 @@ on:
         type: boolean
         default: false
       prebuilt:
-        description: Verify the protected prebuilt image for a full zero-traffic prototype canary
+        description: Verify the protected prebuilt image for a full zero-traffic prototype canary, including read-only review
         type: boolean
         default: false
       read_only_review:
@@ -113,7 +113,7 @@ jobs:
           fi
           [[ "$CMIE_OBJECT" =~ ^gs://.+#[0-9]+$ && "$VALUATION_OBJECT" =~ ^gs://.+#[0-9]+$ ]]
           if [[ "$READ_ONLY_REVIEW" == true ]]; then
-            [[ "$PROMOTE" == false && "$PREBUILT" == false ]]
+            [[ "$PROMOTE" == false ]]
           else
             [[ "$RELEASE_EVIDENCE_OBJECT" =~ ^gs://.+#[0-9]+$ ]]
             [[ "$RELEASE_EVIDENCE_SHA256" =~ ^[0-9a-f]{64}$ ]]
