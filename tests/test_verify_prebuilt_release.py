@@ -3,6 +3,7 @@ import json
 
 import pytest
 
+from scripts import verify_prebuilt_release
 from scripts.verify_prebuilt_release import FILES, build_checkpoint, commit_pins, verify_checkpoint, verify_manifest
 
 
@@ -128,3 +129,53 @@ def test_downstream_prebuilt_checkpoint_is_bound_to_both_source_commits_and_gate
         verify_checkpoint(proof, {**env, "YASH_VALIDATOR_COMMIT": "1" * 40})
     with pytest.raises(ValueError, match="protected pins"):
         verify_checkpoint(proof, {**env, "PREBUILT_IMAGE": image.replace("a" * 64, "4" * 64)})
+
+
+def test_read_only_prebuilt_binds_profile_and_needs_no_publication_proof(tmp_path, monkeypatch):
+    env, manifest = make_pins(tmp_path)
+    env["READ_ONLY_REVIEW"] = "true"
+    manifest["review_profile"] = "read_only_review"
+    manifest["version_sha256"] = hashlib.sha256(b"{}").hexdigest()
+    del env["RELEASE_EVIDENCE_OBJECT"], env["RELEASE_EVIDENCE_SHA256"]
+    manifest_path = pin_manifest(tmp_path, manifest, env)
+    proof = tmp_path / "proof"
+    proof.mkdir()
+    profile = proof / "read-only-profile.json"
+    profile.write_text('{"profile":"read_only_review","statutory_publication":"not_requested"}', encoding="utf-8")
+    (proof / "storage-generations.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(verify_prebuilt_release, "verify_embedded_release", lambda *_: (b"{}", "sha256:" + "9" * 64))
+
+    build_checkpoint(manifest_path, tmp_path, proof, env)
+    verify_checkpoint(proof, env)
+    receipt = json.loads((proof / "prebuilt-intake.json").read_bytes())
+    assert receipt["review_profile"] == "read_only_review"
+    assert "publication_gate_sha256" not in receipt
+    profile.write_text('{}', encoding="utf-8")
+    with pytest.raises(ValueError, match="read-only profile proof"):
+        verify_checkpoint(proof, env)
+
+
+@pytest.mark.parametrize("review_mode,manifest_profile", [
+    ("true", "statutory_publication"),
+    ("false", "read_only_review"),
+])
+def test_prebuilt_cannot_switch_publication_profiles(tmp_path, review_mode, manifest_profile):
+    env, manifest = make_pins(tmp_path)
+    env["READ_ONLY_REVIEW"] = review_mode
+    manifest["review_profile"] = manifest_profile
+    path = pin_manifest(tmp_path, manifest, env)
+    with pytest.raises(ValueError, match="requested review profile"):
+        verify_manifest(path, tmp_path, env)
+
+
+def test_statutory_prebuilt_rejects_read_only_profile_without_publication_pass(tmp_path):
+    env, manifest = make_pins(tmp_path)
+    path = pin_manifest(tmp_path, manifest, env)
+    proof = passing_proof(tmp_path)
+    (proof / "pre-ipo-publication-gate.json").write_text('{"status":"BLOCKED"}', encoding="utf-8")
+    (proof / "read-only-profile.json").write_text(
+        '{"profile":"read_only_review","statutory_publication":"not_requested"}', encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="passing publication proof"):
+        build_checkpoint(path, tmp_path, proof, env)
+    assert not (proof / "image.txt").exists()

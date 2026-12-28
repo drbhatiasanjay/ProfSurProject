@@ -13,6 +13,7 @@ from pathlib import Path
 SHA256 = re.compile(r"[0-9a-f]{64}")
 COMMIT = re.compile(r"[0-9a-f]{40}")
 OBJECT = re.compile(r"gs://[^\s#]+#[0-9]+")
+READ_ONLY_PROFILE = {"profile": "read_only_review", "statutory_publication": "not_requested"}
 
 FILES = {
     "CMIE": ("cmie.db", "/app/profsur_app/capital_structure.db"),
@@ -48,6 +49,11 @@ def verify_manifest(manifest_path, work, env):
         "Prebuilt release manifest does not match its protected SHA-256.",
     )
     manifest = json.loads(manifest_path.read_bytes())
+    expected_profile = "read_only_review" if env.get("READ_ONLY_REVIEW") == "true" else "statutory_publication"
+    require(
+        manifest.get("review_profile", "statutory_publication") == expected_profile,
+        "Prebuilt release manifest does not match the requested review profile.",
+    )
     pins = commit_pins(env)
     require(all(COMMIT.fullmatch(sha) for sha in pins.values()), "Prebuilt commit pins must be full Git SHAs.")
     require(
@@ -130,6 +136,8 @@ def image_file(container, path, *, read_bytes=False):
 def verify_embedded_release(manifest, entries):
     image = manifest["image"]
     descriptor = linux_descriptor(image)
+    if "linux_amd64_manifest" in manifest:
+        require(descriptor == manifest["linux_amd64_manifest"], "Prebuilt linux/amd64 descriptor differs from the manifest.")
     subprocess.run(["docker", "pull", "--platform", "linux/amd64", image], check=True)
     container = subprocess.check_output(["docker", "create", "--platform", "linux/amd64", image], text=True).strip()
     require(re.fullmatch(r"[0-9a-f]{64}", container), "Docker did not identify the disposable inspection container.")
@@ -176,8 +184,23 @@ def verify_publication(proof):
     return file_hash(proof)
 
 
+def verify_release_proof(proof, env):
+    if env.get("READ_ONLY_REVIEW") == "true":
+        profile = proof / "read-only-profile.json"
+        require(
+            json.loads(profile.read_bytes()) == READ_ONLY_PROFILE,
+            "A read-only profile proof is required before emitting a prebuilt review checkpoint.",
+        )
+        return {"review_profile": "read_only_review", "read_only_profile_sha256": file_hash(profile)}
+    return {
+        "publication_gate_sha256": verify_publication(proof / "pre-ipo-publication-gate.json"),
+        "publication_object": env["RELEASE_EVIDENCE_OBJECT"],
+        "publication_sha256": env["RELEASE_EVIDENCE_SHA256"],
+    }
+
+
 def build_checkpoint(manifest_path, work, proof, env):
-    gate = verify_publication(proof / "pre-ipo-publication-gate.json")
+    release_proof = verify_release_proof(proof, env)
     manifest, entries = verify_manifest(manifest_path, work, env)
     version_bytes, descriptor = verify_embedded_release(manifest, entries)
     (proof / "version.json").write_bytes(version_bytes)
@@ -189,9 +212,7 @@ def build_checkpoint(manifest_path, work, proof, env):
         "image": manifest["image"],
         "linux_amd64_descriptor": descriptor,
         "version_sha256": manifest["version_sha256"],
-        "publication_gate_sha256": gate,
-        "publication_object": env["RELEASE_EVIDENCE_OBJECT"],
-        "publication_sha256": env["RELEASE_EVIDENCE_SHA256"],
+        **release_proof,
         "storage_generations_sha256": file_hash(proof / "storage-generations.json"),
     }
     (proof / "prebuilt-intake.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
@@ -199,15 +220,14 @@ def build_checkpoint(manifest_path, work, proof, env):
 
 def verify_checkpoint(proof, env):
     receipt = json.loads((proof / "prebuilt-intake.json").read_bytes())
+    release_proof = verify_release_proof(proof, env)
     require(
         receipt["commits"] == commit_pins(env)
         and receipt["manifest_sha256"] == env["PREBUILT_MANIFEST_SHA256"]
         and receipt["manifest_generation"] == env["PREBUILT_MANIFEST_OBJECT"]
         and receipt["image"] == (proof / "image.txt").read_text(encoding="utf-8").strip() == env["PREBUILT_IMAGE"]
         and receipt["version_sha256"] == file_hash(proof / "version.json")
-        and receipt["publication_object"] == env["RELEASE_EVIDENCE_OBJECT"]
-        and receipt["publication_sha256"] == env["RELEASE_EVIDENCE_SHA256"]
-        and receipt["publication_gate_sha256"] == verify_publication(proof / "pre-ipo-publication-gate.json")
+        and all(receipt.get(key) == value for key, value in release_proof.items())
         and receipt["storage_generations_sha256"] == file_hash(proof / "storage-generations.json"),
         "The prebuilt release checkpoint differs from its protected pins or publication proof.",
     )
