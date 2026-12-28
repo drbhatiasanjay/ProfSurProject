@@ -4,6 +4,11 @@ set -euo pipefail
 export PROFSUR_CAPITAL_STRUCTURE_DB=/app/profsur_app/capital_structure.db
 export APP_ENV=production
 
+case "${PROFSUR_REVIEW_ONLY:-0}" in
+    0|1) printf 'set $profsur_review_only %s;\n' "${PROFSUR_REVIEW_ONLY:-0}" > /run/profsur-review-mode.runtime.conf ;;
+    *) echo 'PROFSUR_REVIEW_ONLY must be 0 or 1' >&2; exit 1 ;;
+esac
+
 export PREIPO_REVIEW_BATCH_FILE=/app/reviewed-evidence/supplement.json
 PREIPO_REVIEW_BATCH_SHA256="$(python - <<'REVIEW_PINS'
 import hashlib

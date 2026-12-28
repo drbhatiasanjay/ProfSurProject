@@ -33,6 +33,17 @@ def handoff(root: Path) -> dict:
         "cloud_replay": canary.get("cloud_replay"),
         "checks": {},
     }
+    if canary.get("read_only_review") or read_artifact(root, "read-only-profile.json"):
+        review = read_artifact(root, "read-only-verification.json")
+        passed = isinstance(review, dict) and review.get("status") == "READ_ONLY_REVIEW_VERIFIED"
+        confirmed = canary.get("read_only_review_verified") is True
+        result["checks"]["read_only_review"] = {
+            "status": stage(review is not None, passed and (not canary or confirmed)),
+            "artifact": "read-only-verification.json",
+        }
+        result["promotion_eligible"] = False
+        if not confirmed:
+            result["canary_url"] = None
     for destination in ("local", "canary", "public"):
         relative = f"{destination}-filings/summary.json"
         browser = read_artifact(root, relative)

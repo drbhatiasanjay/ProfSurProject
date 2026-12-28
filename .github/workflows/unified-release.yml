@@ -24,6 +24,10 @@ on:
         description: Verify the protected prebuilt image for a full zero-traffic prototype canary
         type: boolean
         default: false
+      read_only_review:
+        description: Run the diagnostic-only review profile at zero production traffic
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -46,6 +50,7 @@ jobs:
       checkpoint: ${{ steps.checkpoint.outputs.artifact-id }}
     env:
       PREBUILT: ${{ inputs.prebuilt }}
+      READ_ONLY_REVIEW: ${{ inputs.read_only_review }}
       PROFILE: ${{ inputs.profile }}
       FULL_CLOUD_CHECKS: ${{ inputs.full_cloud_checks }}
       PROMOTE: ${{ inputs.promote }}
@@ -107,15 +112,21 @@ jobs:
             checkout_yash
           fi
           [[ "$CMIE_OBJECT" =~ ^gs://.+#[0-9]+$ && "$VALUATION_OBJECT" =~ ^gs://.+#[0-9]+$ ]]
-          [[ "$RELEASE_EVIDENCE_OBJECT" =~ ^gs://.+#[0-9]+$ ]]
-          [[ "$RELEASE_EVIDENCE_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          if [[ "$READ_ONLY_REVIEW" == true ]]; then
+            [[ "$PROMOTE" == false && "$PREBUILT" == false ]]
+          else
+            [[ "$RELEASE_EVIDENCE_OBJECT" =~ ^gs://.+#[0-9]+$ ]]
+            [[ "$RELEASE_EVIDENCE_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          fi
           [[ "$REVIEW_SUPPLEMENT_OBJECT" =~ ^gs://.+#[0-9]+$ && "$REVIEW_PROVENANCE_OBJECT" =~ ^gs://.+#[0-9]+$ ]]
           [[ "$REVIEW_SUPPLEMENT_SHA256" =~ ^[0-9a-f]{64}$ && "$REVIEW_PROVENANCE_SHA256" =~ ^[0-9a-f]{64}$ ]]
           fetch_start=$SECONDS
           pids=()
           gcloud storage cp "$CMIE_OBJECT" "$work/cmie.db" & pids+=("$!")
           gcloud storage cp "$VALUATION_OBJECT" "$work/valuation.db" & pids+=("$!")
-          gcloud storage cp "$RELEASE_EVIDENCE_OBJECT" "$work/publication-evidence.json" & pids+=("$!")
+          if [[ "$READ_ONLY_REVIEW" != true ]]; then
+            gcloud storage cp "$RELEASE_EVIDENCE_OBJECT" "$work/publication-evidence.json" & pids+=("$!")
+          fi
           gcloud storage cp "$REVIEW_SUPPLEMENT_OBJECT" "$work/review-supplement.json" & pids+=("$!")
           gcloud storage cp "$REVIEW_PROVENANCE_OBJECT" "$work/review-provenance.json" & pids+=("$!")
           fetch_status=0
@@ -124,11 +135,15 @@ jobs:
           done
           [[ "$fetch_status" == 0 ]]
           fetch_seconds=$((SECONDS - fetch_start))
-          printf "%s  %s\n" "$RELEASE_EVIDENCE_SHA256" "$work/publication-evidence.json" | sha256sum -c -
-          python "$validator/scripts/check_bii_publication_evidence.py" \
-            --evidence "$work/publication-evidence.json" --database "$work/valuation.db" \
-            --yash-commit "$YASH_COMMIT" --valuation-sha256 "$VALUATION_SHA256" \
-            | tee "$proof/pre-ipo-publication-gate.json"
+          if [[ "$READ_ONLY_REVIEW" == true ]]; then
+            printf '%s\n' '{"profile":"read_only_review","statutory_publication":"not_requested"}' > "$proof/read-only-profile.json"
+          else
+            printf "%s  %s\n" "$RELEASE_EVIDENCE_SHA256" "$work/publication-evidence.json" | sha256sum -c -
+            python "$validator/scripts/check_bii_publication_evidence.py" \
+              --evidence "$work/publication-evidence.json" --database "$work/valuation.db" \
+              --yash-commit "$YASH_COMMIT" --valuation-sha256 "$VALUATION_SHA256" \
+              | tee "$proof/pre-ipo-publication-gate.json"
+          fi
           python -c 'import json, os; print(json.dumps({k: os.environ[k] for k in ("CMIE_OBJECT", "VALUATION_OBJECT", "RELEASE_EVIDENCE_OBJECT", "RELEASE_EVIDENCE_SHA256", "REVIEW_SUPPLEMENT_OBJECT", "REVIEW_SUPPLEMENT_SHA256", "REVIEW_PROVENANCE_OBJECT", "REVIEW_PROVENANCE_SHA256")}, indent=2))' \
             > "$proof/storage-generations.json"
           configure_release_registry() {
@@ -190,6 +205,7 @@ jobs:
     timeout-minutes: 75
     env:
       PREBUILT: ${{ inputs.prebuilt }}
+      READ_ONLY_REVIEW: ${{ inputs.read_only_review }}
       PREBUILT_MANIFEST_OBJECT: ${{ vars.UNIFIED_PREBUILT_MANIFEST_OBJECT_GENERATION }}
       PREBUILT_MANIFEST_SHA256: ${{ vars.UNIFIED_PREBUILT_MANIFEST_SHA256 }}
       PREBUILT_IMAGE: ${{ vars.UNIFIED_PREBUILT_IMAGE }}
@@ -253,9 +269,22 @@ jobs:
           if [[ "$PROFILE" == prototype ]]; then
             auth_env=(--env PROFSUR_REQUIRE_SHARED_AUTH=0 --env PROFSUR_AUTH_DSN=)
           fi
+          if [[ "$READ_ONLY_REVIEW" == true ]]; then
+            auth_env+=(--env PROFSUR_REVIEW_ONLY=1)
+          else
+            auth_env+=(--env PROFSUR_REVIEW_ONLY=0)
+          fi
           container="$(docker run -d --env-file "$RUNTIME_ENV_FILE" "${auth_env[@]}" --cpus 2 --memory 4g \
             -p 127.0.0.1::8080 "$image")"
           local_url="http://$(docker port "$container" 8080/tcp)"
+          if [[ "$READ_ONLY_REVIEW" == true ]]; then
+            cp "$inputs/read-only-profile.json" "$proof/"
+            python scripts/unified_release_checks.py --url "$local_url" --version "$inputs/version.json" \
+              --startup-budget-seconds 120 --output "$proof/local-performance.json" --read-only-review
+            verify_review_canary "$local_url" "$proof/read-only-verification.json"
+            assert_master_heads
+            exit 0
+          fi
           python scripts/unified_release_checks.py --url "$local_url" --version "$inputs/version.json" \
             --startup-budget-seconds 120 --output "$proof/local-performance.json"
           echo "::group::Early authenticated smoke"
@@ -310,6 +339,7 @@ jobs:
       checkpoint: ${{ steps.verified.outputs.artifact-id }}
     env:
       PREBUILT: ${{ inputs.prebuilt }}
+      READ_ONLY_REVIEW: ${{ inputs.read_only_review }}
       PREBUILT_MANIFEST_OBJECT: ${{ vars.UNIFIED_PREBUILT_MANIFEST_OBJECT_GENERATION }}
       PREBUILT_MANIFEST_SHA256: ${{ vars.UNIFIED_PREBUILT_MANIFEST_SHA256 }}
       PREBUILT_IMAGE: ${{ vars.UNIFIED_PREBUILT_IMAGE }}
@@ -363,8 +393,14 @@ jobs:
           trap 'rm -rf -- "$work"' EXIT
           load_release_inputs
           restore_database CMIE_OBJECT cmie "$work/cmie.db"
-          cp "$inputs/version.json" "$inputs/storage-generations.json" "$inputs/pre-ipo-publication-gate.json" "$proof/"
+          cp "$inputs/version.json" "$inputs/storage-generations.json" "$proof/"
           deployment_options=(--profile "$PROFILE" --runtime-service-account "$RUNTIME_SERVICE_ACCOUNT")
+          if [[ "$READ_ONLY_REVIEW" == true ]]; then
+            cp "$inputs/read-only-profile.json" "$proof/"
+            deployment_options+=(--read-only-review)
+          else
+            cp "$inputs/pre-ipo-publication-gate.json" "$proof/"
+          fi
           if [[ "$PROFILE" == shared ]]; then
             deployment_options+=(--auth-dsn-secret "$AUTH_DSN_SECRET")
             if [[ -n "$CLOUD_SQL_INSTANCE" ]]; then deployment_options+=(--cloud-sql-instance "$CLOUD_SQL_INSTANCE"); fi
@@ -374,6 +410,11 @@ jobs:
             --image "$image" --version "$inputs/version.json" --receipt "$proof/canary.json" "${deployment_options[@]}"
           canary="$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["canary_url"])' "$proof/canary.json")"
           cloud_replay="$(python -c 'import json,sys; print(json.load(open(sys.argv[1]))["cloud_replay"])' "$proof/canary.json")"
+          if [[ "$READ_ONLY_REVIEW" == true ]]; then
+            verify_review_canary "$canary" "$proof/read-only-verification.json"
+            review_confirmation=("$proof/read-only-verification.json")
+          else
+          review_confirmation=()
           case "$cloud_replay" in
             full)
               python scripts/verify_unified_roles.py --url "$canary" --output "$proof/canary-roles"
@@ -387,9 +428,10 @@ jobs:
               ;;
             *) exit 1 ;;
           esac
+          fi
           assert_master_heads
           gcloud run services describe profsur-yash224-unified --project "$PROJECT_ID" --region "$REGION" --format json \
-            | python -m scripts.confirm_unified_canary "$proof/canary.json"
+            | python -m scripts.confirm_unified_canary "$proof/canary.json" "${review_confirmation[@]}"
       - name: Write the evidence-based handoff
         if: always()
         shell: bash
@@ -409,7 +451,7 @@ jobs:
           if-no-files-found: error
 
   promote:
-    if: inputs.promote && !inputs.prebuilt
+    if: inputs.promote && !inputs.prebuilt && !inputs.read_only_review
     needs: [build, canary]
     runs-on: [self-hosted, linux, unified-release]
     environment: unified-production

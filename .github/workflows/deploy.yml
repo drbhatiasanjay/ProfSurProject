@@ -57,6 +57,11 @@ jobs:
         with:
           python-version: '3.11'
       - run: python -m pip install pytest bcrypt pandas streamlit 'psycopg[binary]==3.3.10'
+      - name: Verify read-only canary enforcement through Nginx
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y nginx
+          python -m pytest tests/test_read_only_review_gateway.py -q --tb=short
       - run: python -m pytest tests/test_auth.py tests/test_shared_auth.py tests/test_unified_release_checks.py tests/test_unified_yash_source.py -q --tb=short
         env:
           TEST_PROFSUR_AUTH_DSN: postgresql://release_test:disposable-ci-fixture@127.0.0.1:5432/release_test

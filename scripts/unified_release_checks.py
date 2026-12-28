@@ -130,8 +130,10 @@ class RouteProbeError(ValueError):
         super().__init__(message)
 
 
-def probe_route(url, name, verify):
+def probe_route(url, name, verify, *, read_only_review=False):
     path, expected_status, _ = ROUTES[name]
+    if read_only_review and name in {"protected_kg", "protected_export"}:
+        expected_status = 403
     started = time.monotonic()
     try:
         with urlopen(Request(url.rstrip("/") + path, headers={"Cache-Control": "no-cache"}), timeout=10) as response:
@@ -158,13 +160,17 @@ def route_summary(latency):
     return result
 
 
-def observe(url, expected, samples, concurrency, duration, *, cloud_run=False):
+def observe(url, expected, samples, concurrency, duration, *, cloud_run=False, read_only_review=False):
     start = time.monotonic()
     names = list(CLOUD_ROUTES if cloud_run else ROUTES)
     latency = {name: [] for name in names}
+    profile = {"read_only_review": True} if read_only_review else {}
 
     def request(name):
-        return probe_route(url, name, lambda actual: verify_version(actual, expected))
+        return probe_route(
+            url, name, lambda actual: verify_version(actual, expected),
+            **profile,
+        )
 
     with ThreadPoolExecutor(max_workers=concurrency) as executor:
         while True:
@@ -217,6 +223,7 @@ def main() -> None:
     parser.add_argument("--concurrency", type=int, default=7)
     parser.add_argument("--duration", type=int, default=0)
     parser.add_argument("--startup-budget-seconds", type=int, default=0)
+    parser.add_argument("--read-only-review", action="store_true")
     args = parser.parse_args()
     if args.samples < 40 or args.concurrency < 1 or min(args.duration, args.startup_budget_seconds) < 0:
         parser.error("Use at least 40 samples, positive concurrency and a nonnegative duration")
@@ -239,8 +246,9 @@ def main() -> None:
             json.dumps({"ready_after_ms": elapsed, "budget_ms": args.startup_budget_seconds * 1000}) + "\n",
             encoding="utf-8",
         )
+    profile = {"read_only_review": True} if args.read_only_review else {}
     result = observe(args.url, json.loads(args.version.read_text(encoding="utf-8")),
-                     args.samples, args.concurrency, args.duration)
+                      args.samples, args.concurrency, args.duration, **profile)
     if args.baseline:
         baseline = json.loads(args.baseline.read_text(encoding="utf-8"))
         for name, entry in result.items():

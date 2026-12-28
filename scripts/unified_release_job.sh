@@ -90,3 +90,8 @@ verify_filings() {
     --yash-source "$work/yash" --valuation-db "$work/valuation.db" --review-supplement "$work/review-supplement.json" \
     --output "$output" --verify-exports "$@"
 }
+
+verify_review_canary() {
+  python scripts/verify_read_only_review.py --url "$1" --version "$inputs/version.json" \
+    --valuation-db "$work/valuation.db" --output "$2"
+}
