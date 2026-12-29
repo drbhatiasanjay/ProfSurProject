@@ -18,3 +18,11 @@ test('ignores malformed or ambiguous review return selections', () => {
     valid.replace('peer-review', 'provenance_ledger'),
   ]) assert.equal(peerReviewReturnPath(query), null);
 });
+
+test('restores a verified calendar cutoff without accepting ambiguous dates', () => {
+  const expected = peerReviewReturnPath(valid);
+  assert.equal(peerReviewReturnPath(valid + '&decision_date=2024-02-29'),
+    expected + '&decision_date=2024-02-29');
+  assert.equal(peerReviewReturnPath(valid + '&decision_date=2025-02-29'), expected);
+  assert.equal(peerReviewReturnPath(valid + '&decision_date=2025-02-05&decision_date=2025-02-06'), expected);
+});
