@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { peerReviewReturnPath } from './peerReviewReturn';
 import { AuthUser, validateSession, logout as apiLogout } from './services/authService';
 import { AuthCard } from './components/auth/AuthCard';
 import { WorkspaceGateway } from './components/gateway/WorkspaceGateway';
@@ -72,29 +73,38 @@ export default function App() {
   const [selectedBoardCompany, setSelectedBoardCompany] = useState<string | null>(null);
   const { companyCode: chartCompanyCode } = useChartFilters();
 
+  const peerReviewReturn = peerReviewReturnPath(window.location.search);
+
   // Validate session on load
   useEffect(() => {
-    if (sessionToken) {
-      validateSession(sessionToken).then((res) => {
-        if (res.authenticated && res.user) {
-          setAuthUser(res.user);
-          localStorage.setItem('profsur_auth_user', JSON.stringify(res.user));
-        } else {
-          // Token expired or invalid
-          setAuthUser(null);
-          setSessionToken(null);
-          localStorage.removeItem('profsur_auth_user');
-          localStorage.removeItem('profsur_session_token');
-        }
-      });
-    }
-  }, [sessionToken]);
+    if (!sessionToken) return;
+    let active = true;
+    validateSession(sessionToken).then((res) => {
+      if (!active) return;
+      if (res.authenticated && res.user) {
+        setAuthUser(res.user);
+        localStorage.setItem('profsur_auth_user', JSON.stringify(res.user));
+        if (peerReviewReturn) window.location.replace(peerReviewReturn);
+      } else {
+        // Token expired or invalid
+        setAuthUser(null);
+        setSessionToken(null);
+        localStorage.removeItem('profsur_auth_user');
+        localStorage.removeItem('profsur_session_token');
+      }
+    });
+    return () => { active = false; };
+  }, [sessionToken, peerReviewReturn]);
 
   const handleLoginSuccess = (user: AuthUser, token: string) => {
     setAuthUser(user);
     setSessionToken(token);
     localStorage.setItem('profsur_auth_user', JSON.stringify(user));
     localStorage.setItem('profsur_session_token', token);
+    if (peerReviewReturn) {
+      window.location.replace(peerReviewReturn);
+      return;
+    }
     setWorkspace('gateway');
   };
 
