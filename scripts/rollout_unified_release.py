@@ -22,6 +22,14 @@ from scripts.unified_release_checks import (
     measure_paired_baseline,
     observe,
 )
+from scripts.verify_prebuilt_release import linux_descriptor
+
+
+def deployed_image_matches(image: str, reported: str, linux_amd64: str | None) -> bool:
+    repository, digest = image.rsplit("@", 1)
+    if linux_amd64 is None:
+        return reported.rsplit("@", 1)[-1] == digest
+    return reported in (image, f"{repository}@{linux_amd64}")
 
 
 def cloud(*args: str, project: str, region: str) -> dict:
@@ -156,6 +164,8 @@ def main() -> None:
     parser.add_argument("--profile", choices=("prototype", "shared"), default="shared")
     parser.add_argument("--full-cloud-checks", action="store_true")
     parser.add_argument("--read-only-review", action="store_true")
+    parser.add_argument("--prebuilt-index", action="store_true",
+                        help="Verify the pinned OCI index for a prebuilt read-only canary")
     parser.add_argument("--canary-receipt", type=Path)
     parser.add_argument("--verify-canary", action="store_true",
                         help="Run signed-in checks and record the promotion receipt in this script")
@@ -170,6 +180,8 @@ def main() -> None:
     parser.add_argument("--public-valuation-db", type=Path)
     parser.add_argument("--review-supplement", type=Path)
     args = parser.parse_args()
+    if args.prebuilt_index and not args.read_only_review:
+        parser.error("Prebuilt index verification requires a read-only canary.")
     if args.read_only_review and (args.promote or args.verify_canary):
         parser.error("Read-only review uses the protected zero-traffic workflow and cannot be promoted.")
     if args.promote and args.verify_canary:
@@ -190,6 +202,7 @@ def main() -> None:
         r"[A-Za-z0-9_-]+:[1-9][0-9]*", args.auth_dsn_secret or "",
     ):
         parser.error("A pinned --auth-dsn-secret version is required for the canary")
+    linux_amd64 = linux_descriptor(args.image) if args.prebuilt_index else None
     version = json.loads(args.version.read_text(encoding="utf-8"))
     bundle = version["bundle"]
     review_args = []
@@ -289,8 +302,12 @@ def main() -> None:
             **target,
         )
     deployed = cloud("revisions", "describe", revision, **target)
-    if deployed["status"]["imageDigest"].rsplit("@", 1)[-1] != args.image.rsplit("@", 1)[-1]:
+    reported_image = deployed["status"]["imageDigest"]
+    if not deployed_image_matches(args.image, reported_image, linux_amd64):
         raise RuntimeError("Cloud Run revision digest differs from the rehearsed image")
+    if linux_amd64 is not None:
+        receipt["linux_amd64_descriptor"] = linux_amd64
+        receipt["cloud_run_image"] = reported_image
     if args.runtime_service_account and deployed["spec"].get("serviceAccountName") != args.runtime_service_account:
         raise RuntimeError("Cloud Run revision runtime identity differs from the requested identity")
     metadata = deployed["metadata"]

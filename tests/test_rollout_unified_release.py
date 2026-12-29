@@ -9,6 +9,47 @@ from scripts import rollout_unified_release as rollout
 from scripts.confirm_unified_canary import confirm_zero_traffic
 
 
+@pytest.mark.parametrize("reported", ["index", "amd64", "arm64", "unrelated", "other_repository"])
+def test_prebuilt_cloud_digest_matches_the_pinned_index(monkeypatch, reported):
+    repository = "registry.example/releases/unified"
+    amd64 = "sha256:" + "a" * 64
+    arm64 = "sha256:" + "b" * 64
+    raw = json.dumps({"manifests": [
+        {"digest": amd64, "platform": {"os": "linux", "architecture": "amd64"}},
+        {"digest": arm64, "platform": {"os": "linux", "architecture": "arm64"}},
+    ]}).encode()
+    image = f"{repository}@sha256:{hashlib.sha256(raw).hexdigest()}"
+
+    def inspect_index(command):
+        assert command == ["docker", "buildx", "imagetools", "inspect", "--raw", image]
+        return raw
+
+    monkeypatch.setattr(subprocess, "check_output", inspect_index)
+    resolved = {
+        "index": image,
+        "amd64": f"{repository}@{amd64}",
+        "arm64": f"{repository}@{arm64}",
+        "unrelated": f"{repository}@sha256:" + "c" * 64,
+        "other_repository": f"registry.example/other/unified@{amd64}",
+    }[reported]
+    assert rollout.deployed_image_matches(image, resolved, rollout.linux_descriptor(image)) == (
+        reported in {"index", "amd64"}
+    )
+    if reported == "amd64":
+        assert not rollout.deployed_image_matches(image, resolved, None)
+
+
+@pytest.mark.parametrize("failure", ["wrong_index", "ambiguous_platform"])
+def test_prebuilt_cloud_digest_rejects_invalid_index_evidence(monkeypatch, failure):
+    descriptor = {"digest": "sha256:" + "a" * 64, "platform": {"os": "linux", "architecture": "amd64"}}
+    raw = json.dumps({"manifests": [descriptor, descriptor]}).encode()
+    digest = "d" * 64 if failure == "wrong_index" else hashlib.sha256(raw).hexdigest()
+    monkeypatch.setattr(subprocess, "check_output", lambda command: raw)
+    message = "OCI index bytes differ" if failure == "wrong_index" else "one linux/amd64 descriptor"
+    with pytest.raises(ValueError, match=message):
+        rollout.linux_descriptor(f"registry.example/releases/unified@sha256:{digest}")
+
+
 @pytest.mark.parametrize("changed", [None, "status", "stable", "traffic", "tag", "url"])
 def test_receipt_is_sealed_only_while_the_verified_tag_has_zero_traffic(changed):
     proof = {
