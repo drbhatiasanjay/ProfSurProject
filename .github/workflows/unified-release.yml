@@ -400,6 +400,12 @@ jobs:
           if [[ "$READ_ONLY_REVIEW" == true ]]; then
             cp "$inputs/read-only-profile.json" "$proof/"
             deployment_options+=(--read-only-review)
+            if [[ "$PREBUILT" == true ]]; then
+              export DOCKER_CONFIG="$work/docker-config"
+              mkdir -p "$DOCKER_CONFIG"
+              gcloud auth configure-docker "${image%%/*}" --quiet
+              deployment_options+=(--prebuilt-index)
+            fi
           else
             cp "$inputs/pre-ipo-publication-gate.json" "$proof/"
           fi
