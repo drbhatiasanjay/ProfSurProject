@@ -39,9 +39,10 @@ export async function login(username: string, password: string): Promise<LoginRe
   return res.json();
 }
 
-export async function validateSession(token: string): Promise<SessionResponse> {
+export async function validateSession(token: string | null): Promise<SessionResponse> {
   try {
-    const res = await fetch(`${API_BASE}/api/auth/session?token=${encodeURIComponent(token)}`);
+    const query = token ? `?token=${encodeURIComponent(token)}` : '';
+    const res = await fetch(`${API_BASE}/api/auth/session${query}`, { cache: 'no-store' });
     if (!res.ok) return { authenticated: false, user: null };
     return res.json();
   } catch {
@@ -49,12 +50,12 @@ export async function validateSession(token: string): Promise<SessionResponse> {
   }
 }
 
-export async function logout(token: string): Promise<void> {
+export async function logout(token: string | null): Promise<void> {
   try {
     await fetch(`${API_BASE}/api/auth/logout`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token }),
+      body: JSON.stringify(token ? { token } : {}),
     });
   } catch (e) {
     console.error('Logout error:', e);

@@ -190,7 +190,7 @@ class LoginRequest(BaseModel):
     password: str
 
 class LogoutRequest(BaseModel):
-    token: str
+    token: str | None = None
 
 class RegisterRequest(BaseModel):
     username: str
@@ -233,15 +233,21 @@ def api_auth_login(payload: LoginRequest, request: Request, response: Response):
     }
 
 @app.get("/api/auth/session")
-def api_auth_session(request: Request, response: Response, token: str = Query(..., description="Cryptographically secure session token")):
+def api_auth_session(request: Request, response: Response, token: str | None = Query(None)):
     """
     Validates active session token and returns current authenticated user profile.
     """
-    user = _auth.get_session_user(token)
+    response.headers["Cache-Control"] = "no-store"
+    cookie_token = request.cookies.get("profsur_gateway_session")
+    if token is None:
+        if request.headers.get("sec-fetch-site") in {"cross-site", "same-site"}:
+            raise HTTPException(status_code=403, headers={"Cache-Control": "no-store"})
+        token = cookie_token
+    user = _auth.get_session_user(token) if token else None
     if not user:
         return {"authenticated": False, "user": None}
 
-    if request.cookies.get("profsur_gateway_session") != token:
+    if token is not None and cookie_token != token:
         _set_gateway_session_cookie(request, response, token)
     
     return {
@@ -271,9 +277,15 @@ def api_auth_logout(payload: LogoutRequest, request: Request, response: Response
     """
     Revokes the active session token from auth_sessions.
     """
-    _auth.revoke_session(payload.token)
     cookie_token = request.cookies.get("profsur_gateway_session")
-    if cookie_token == payload.token:
+    token = payload.token
+    if token is None:
+        if request.headers.get("sec-fetch-site") in {"cross-site", "same-site"}:
+            raise HTTPException(status_code=403)
+        token = cookie_token
+    if token:
+        _auth.revoke_session(token)
+    if cookie_token and cookie_token == token:
         response.delete_cookie("profsur_gateway_session")
     return {"success": True, "message": "Session revoked successfully."}
 

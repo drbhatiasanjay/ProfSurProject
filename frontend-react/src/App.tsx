@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { peerReviewReturnPath } from './peerReviewReturn';
 import { AuthUser, validateSession, logout as apiLogout } from './services/authService';
 import { AuthCard } from './components/auth/AuthCard';
@@ -74,13 +74,14 @@ export default function App() {
   const { companyCode: chartCompanyCode } = useChartFilters();
 
   const peerReviewReturn = peerReviewReturnPath(window.location.search);
+  const sessionAttempt = useRef(0);
 
   // Validate session on load
   useEffect(() => {
-    if (!sessionToken) return;
+    const attempt = sessionAttempt.current;
     let active = true;
-    validateSession(sessionToken).then((res) => {
-      if (!active) return;
+    validateSession(localStorage.getItem('profsur_session_token')).then((res) => {
+      if (!active || sessionAttempt.current !== attempt) return;
       if (res.authenticated && res.user) {
         setAuthUser(res.user);
         localStorage.setItem('profsur_auth_user', JSON.stringify(res.user));
@@ -94,9 +95,10 @@ export default function App() {
       }
     });
     return () => { active = false; };
-  }, [sessionToken, peerReviewReturn]);
+  }, [peerReviewReturn]);
 
   const handleLoginSuccess = (user: AuthUser, token: string) => {
+    sessionAttempt.current += 1;
     setAuthUser(user);
     setSessionToken(token);
     localStorage.setItem('profsur_auth_user', JSON.stringify(user));
@@ -109,9 +111,9 @@ export default function App() {
   };
 
   const handleLogout = async () => {
-    if (sessionToken) {
-      await apiLogout(sessionToken);
-    }
+    const attempt = ++sessionAttempt.current;
+    await apiLogout(sessionToken);
+    if (sessionAttempt.current !== attempt) return;
     setAuthUser(null);
     setSessionToken(null);
     localStorage.removeItem('profsur_auth_user');
